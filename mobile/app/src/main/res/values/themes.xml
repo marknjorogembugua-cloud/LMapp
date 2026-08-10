@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Cold-start splash theme. Shown immediately by the OS before any
+         Kotlin code runs (this is what a 3G/low-end-device user sees during
+         the gap between tapping the icon and the process actually starting),
+         then handed off to Theme.Emun in MainActivity via installSplashScreen(). -->
+    <style name="Theme.Emun.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/brand_teal_dark</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/Theme.Emun</item>
+    </style>
+
+    <!-- Post-splash app theme. Content itself is drawn entirely by Jetpack
+         Compose (see app/theme/Theme.kt); this XML theme only needs to get
+         the window chrome (status/nav bar, edge-to-edge) right before the
+         first Compose frame lands. -->
+    <style name="Theme.Emun" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+</resources>

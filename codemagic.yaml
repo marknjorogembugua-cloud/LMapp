@@ -1,0 +1,58 @@
+workflows:
+  android-debug:
+    name: Emun — Android debug build
+    max_build_duration: 30
+    instance_type: linux_x2
+    environment:
+      java: 17
+      groups:
+        # Create this group in Codemagic → Teams → Environment variables.
+        # Add: EMUN_DEV_SUPABASE_URL, EMUN_DEV_SUPABASE_ANON_KEY, MAPS_API_KEY
+        # (same values as mobile/gradle.properties.local.example — see there
+        # for where each one comes from). Mark them "Secure" so they're
+        # encrypted at rest and masked in build logs.
+        - emun_dev
+    scripts:
+      - name: Bootstrap Gradle wrapper
+        script: |
+          set -e
+          cd mobile
+          # This repo doesn't commit gradle-wrapper.jar (binary artifact,
+          # produced by a `gradle wrapper` run — see mobile/README.md).
+          # Fetching Gradle directly here rather than assuming a `gradle`
+          # binary is preinstalled on the CI image keeps this workflow
+          # portable across Codemagic image versions.
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            curl -sL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+            /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
+          fi
+      - name: Build debug APK
+        script: |
+          set -e
+          cd mobile
+          ./gradlew assembleDebug \
+            -PEMUN_DEV_SUPABASE_URL="$EMUN_DEV_SUPABASE_URL" \
+            -PEMUN_DEV_SUPABASE_ANON_KEY="$EMUN_DEV_SUPABASE_ANON_KEY" \
+            -PMAPS_API_KEY="$MAPS_API_KEY"
+    artifacts:
+      - mobile/app/build/outputs/apk/debug/*.apk
+    publishing:
+      # Codemagic's build page also gives you a direct "Install" link/QR
+      # code for the APK artifact — open the finished build on your phone's
+      # browser and tap it, no email needed. This just additionally emails
+      # you the artifact link when a build finishes.
+      email:
+        recipients:
+          - you@example.com # replace with your email
+        notify:
+          success: true
+          failure: true
+
+  # Fill this in once you're ready for a release/signed build (Play Store
+  # internal testing, or a signed APK for wider sideloading) — needs a
+  # keystore uploaded to Codemagic's code signing identities and referenced
+  # here via `android_signing`. Debug builds above don't need any of this;
+  # AGP signs them with an auto-generated debug key automatically.
+  # android-release:
+  #   ...

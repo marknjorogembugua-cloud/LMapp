@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_teal">#0F7A72</color>
+    <color name="brand_teal_dark">#0B5C56</color>
+    <color name="brand_ink">#0B3A36</color>
+    <color name="brand_muted">#5A716E</color>
+    <color name="brand_gold">#F5A623</color>
+    <color name="white">#FFFFFF</color>
+</resources>

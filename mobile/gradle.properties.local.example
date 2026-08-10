@@ -1,0 +1,10 @@
+# project.findProperty(...) in app/build.gradle.kts reads from Gradle
+# properties, NOT from local.properties (that file is SDK-path-only). Put
+# secrets in ~/.gradle/gradle.properties (outside the repo, never committed)
+# rather than a project-local file, so they can't accidentally get staged.
+#
+# EMUN_DEV_SUPABASE_URL=https://<dev-project-ref>.supabase.co
+# EMUN_DEV_SUPABASE_ANON_KEY=
+# EMUN_PROD_SUPABASE_URL=https://<prod-project-ref>.supabase.co
+# EMUN_PROD_SUPABASE_ANON_KEY=
+# MAPS_API_KEY=

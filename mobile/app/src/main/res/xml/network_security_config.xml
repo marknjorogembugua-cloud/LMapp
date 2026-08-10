@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- TLS everywhere per docs/SRS.md NFR-5; no cleartext exceptions. -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

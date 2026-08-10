@@ -1,0 +1,34 @@
+# Node / backend (legacy NestJS scaffold + any tooling)
+node_modules/
+npm-debug.log*
+dist/
+
+# Supabase local dev
+backend/.devdata/
+backend/supabase/.branches/
+backend/supabase/.temp/
+
+# Android / mobile — mirrors mobile/.gitignore for anything built from the
+# repo root instead of from within mobile/
+mobile/.gradle/
+mobile/build/
+mobile/app/build/
+mobile/local.properties
+mobile/.idea/
+mobile/*.iml
+mobile/captures/
+
+# Secrets — never commit real keys even though these are also gitignored
+# per-directory; belt and suspenders since Codemagic/CI reads them from its
+# own env var store, not from files in the repo.
+*.keystore
+*.jks
+google-services.json
+.env
+.env.local
+
+# OS
+.DS_Store
+
+# Claude Code session-local state — not project source
+.claude/

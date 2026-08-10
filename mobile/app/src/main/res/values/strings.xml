@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Emun</string>
+    <string name="tagline">Kenya\'s Trusted Worker Marketplace</string>
+    <!-- Must match BOOKING_CHANNEL_ID in core/notifications/NotificationChannels.kt -->
+    <string name="default_notification_channel_id" translatable="false">bookings</string>
+
+    <!-- feature/auth -->
+    <string name="auth_phone_hint">Phone number</string>
+    <string name="auth_send_otp">Send code</string>
+    <string name="auth_otp_hint">Enter the 6-digit code</string>
+    <string name="auth_verify_otp">Verify</string>
+    <string name="auth_continue_with_google">Continue with Google</string>
+    <string name="auth_role_customer">I need a service</string>
+    <string name="auth_role_worker">I offer a service</string>
+    <string name="auth_error_generic">Something went wrong. Please try again.</string>
+</resources>

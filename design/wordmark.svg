@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160">
+  <!-- Icon: the name itself, "Emun.", as the mark -->
+  <g transform="translate(8,8)">
+    <rect x="0" y="0" width="144" height="144" rx="32" fill="#0F7A72"/>
+    <text x="66" y="90" text-anchor="middle"
+          font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="34"
+          fill="#FFFFFF">Emun</text>
+    <circle cx="112" cy="82" r="5" fill="#F5A623"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="176" y="98" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="64" fill="#0B3A36">Emun</text>
+  <circle cx="368" cy="76" r="7" fill="#F5A623"/>
+  <text x="178" y="130" font-family="Arial, Helvetica, sans-serif" font-weight="500" font-size="20" letter-spacing="0.5" fill="#5A716E">Kenya's Trusted Worker Marketplace</text>
+</svg>
