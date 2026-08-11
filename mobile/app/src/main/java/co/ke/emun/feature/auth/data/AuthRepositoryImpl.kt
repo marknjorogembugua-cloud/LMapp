@@ -1,86 +1,117 @@
 package co.ke.emun.feature.auth.data
 
+import android.app.Activity
 import co.ke.emun.feature.auth.domain.model.AuthSession
 import co.ke.emun.feature.auth.domain.model.AuthSessionState
 import co.ke.emun.feature.auth.domain.model.UserRole
 import co.ke.emun.feature.auth.domain.repository.AuthRepository
-import io.github.jan_tennert.supabase.SupabaseClient
-import io.github.jan_tennert.supabase.auth.OtpType
-import io.github.jan_tennert.supabase.auth.SessionStatus
-import io.github.jan_tennert.supabase.auth.auth
-import io.github.jan_tennert.supabase.auth.providers.builtin.OTP
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 
-// NOTE: this targets supabase-kt 2.6.x's documented Auth API surface as of
-// this writing. The library's API has moved between major versions before
-// (see the migration guides at supabase.com/docs/reference/kotlin) — verify
-// signInWith(OTP)/verifyPhoneOtp/sessionStatus still match when this first
-// actually builds against the version resolved by gradle/libs.versions.toml.
-// In particular, double-check SessionStatus's exact subtype names below
-// (LoadingFromStorage / RefreshFailure vs. NetworkError) against that
-// version — the `when` below needs to stay exhaustive.
 @Singleton
 class AuthRepositoryImpl @Inject constructor(
-    private val supabase: SupabaseClient,
+    private val firebaseAuth: FirebaseAuth,
+    private val firestore: FirebaseFirestore,
 ) : AuthRepository {
 
-    override suspend fun requestPhoneOtp(phoneNumber: String, role: UserRole, fullName: String): Result<Unit> =
-        runCatching {
-            supabase.auth.signInWith(OTP) {
-                phone = phoneNumber
-                data = buildJsonObject {
-                    put("role", JsonPrimitive(role.wireValue))
-                    put("fullName", JsonPrimitive(fullName))
+    override suspend fun requestPhoneOtp(activity: Activity, phoneNumber: String): Result<String> =
+        suspendCoroutine { continuation ->
+            val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                    // Auto-retrieved on some devices without the user typing a code —
+                    // signal this by resolving with a sentinel the ViewModel treats as
+                    // "already verified" rather than a real verificationId to type into.
+                    continuation.resume(Result.success(AUTO_VERIFIED_SENTINEL))
+                }
+
+                override fun onVerificationFailed(e: com.google.firebase.FirebaseException) {
+                    continuation.resume(Result.failure(e))
+                }
+
+                override fun onCodeSent(verificationId: String, token: PhoneAuthProvider.ForceResendingToken) {
+                    continuation.resume(Result.success(verificationId))
                 }
             }
+
+            val options = PhoneAuthOptions.newBuilder(firebaseAuth)
+                .setPhoneNumber(phoneNumber)
+                .setTimeout(60L, TimeUnit.SECONDS)
+                .setActivity(activity)
+                .setCallbacks(callbacks)
+                .build()
+            PhoneAuthProvider.verifyPhoneNumber(options)
         }
 
-    override suspend fun verifyPhoneOtp(phoneNumber: String, code: String): Result<AuthSession> =
-        runCatching {
-            supabase.auth.verifyPhoneOtp(
-                type = OtpType.Phone.SMS,
-                phone = phoneNumber,
-                token = code,
-            )
-            currentSession() ?: error("Verification succeeded but no session was established")
+    override suspend fun verifyPhoneOtp(verificationId: String, code: String): Result<AuthSession> = runCatching {
+        val authCredential = PhoneAuthProvider.getCredential(verificationId, code)
+        val result = firebaseAuth.signInWithCredential(authCredential).await()
+        val user = result.user ?: error("Verification succeeded but no user was returned")
+        AuthSession(
+            userId = user.uid,
+            role = UserRole.CUSTOMER, // resolved properly on the next observeSessionState() emission, which reads Firestore
+            phoneNumber = user.phoneNumber,
+            fullName = user.displayName,
+        )
+    }
+
+    override suspend fun completeSignup(role: UserRole, fullName: String): Result<Unit> = runCatching {
+        val uid = firebaseAuth.currentUser?.uid ?: error("Not signed in")
+        firestore.collection("users").document(uid)
+            .set(mapOf("role" to role.wireValue, "fullName" to fullName), SetOptions.merge())
+            .await()
+        firebaseAuth.currentUser?.let {
+            val update = com.google.firebase.auth.UserProfileChangeRequest.Builder().setDisplayName(fullName).build()
+            it.updateProfile(update).await()
         }
+    }
 
-    override suspend fun signOut(): Result<Unit> = runCatching { supabase.auth.signOut() }
+    override suspend fun signOut(): Result<Unit> = runCatching { firebaseAuth.signOut() }
 
-    override fun observeSessionState(): Flow<AuthSessionState> =
-        supabase.auth.sessionStatus.map { status ->
-            when (status) {
-                is SessionStatus.Authenticated ->
-                    status.session.user?.toAuthSession()?.let { AuthSessionState.SignedIn(it) }
-                        ?: AuthSessionState.SignedOut
-                is SessionStatus.NotAuthenticated -> AuthSessionState.SignedOut
-                is SessionStatus.LoadingFromStorage -> AuthSessionState.Loading
-                is SessionStatus.RefreshFailure -> AuthSessionState.SignedOut
+    override fun observeSessionState(): Flow<AuthSessionState> = callbackFlow {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val user = auth.currentUser
+            if (user == null) {
+                trySend(AuthSessionState.SignedOut)
+            } else {
+                // Firebase Auth itself doesn't carry role/fullName the way
+                // Supabase's user_metadata did — read the users/{uid}
+                // document Firestore already caches locally (see
+                // FirebaseModule's persistentCacheSettings), so this doesn't
+                // cost a network round trip on every auth-state change.
+                firestore.collection("users").document(user.uid).get()
+                    .addOnSuccessListener { doc ->
+                        val role = doc.getString("role")?.let(UserRole::fromWireValue) ?: UserRole.CUSTOMER
+                        val fullName = doc.getString("fullName") ?: user.displayName
+                        trySend(
+                            AuthSessionState.SignedIn(
+                                AuthSession(userId = user.uid, role = role, phoneNumber = user.phoneNumber, fullName = fullName),
+                            ),
+                        )
+                    }
+                    .addOnFailureListener {
+                        trySend(AuthSessionState.SignedIn(AuthSession(user.uid, UserRole.CUSTOMER, user.phoneNumber, user.displayName)))
+                    }
             }
         }
+        firebaseAuth.addAuthStateListener(listener)
+        awaitClose { firebaseAuth.removeAuthStateListener(listener) }
+    }
 
-    private fun currentSession(): AuthSession? =
-        (supabase.auth.sessionStatus.value as? SessionStatus.Authenticated)?.session?.user?.toAuthSession()
-
-    // Reads role/name from the JWT's cached user metadata, which is accurate
-    // right after signup but can go stale if an admin changes a user's role
-    // later — feature/profile should re-fetch from `public.users` (the
-    // actual source of truth, see docs/DATABASE_SCHEMA.md) once that module
-    // exists, rather than trusting this for anything authorization-sensitive.
-    private fun io.github.jan_tennert.supabase.auth.user.UserInfo.toAuthSession(): AuthSession {
-        val metadataRole = userMetadata?.get("role")?.jsonPrimitive?.content
-        val metadataName = userMetadata?.get("fullName")?.jsonPrimitive?.content
-        return AuthSession(
-            userId = id,
-            role = metadataRole?.let { UserRole.fromWireValue(it) } ?: UserRole.CUSTOMER,
-            phoneNumber = phone,
-            fullName = metadataName,
-        )
+    companion object {
+        const val AUTO_VERIFIED_SENTINEL = "__auto_verified__"
     }
 }

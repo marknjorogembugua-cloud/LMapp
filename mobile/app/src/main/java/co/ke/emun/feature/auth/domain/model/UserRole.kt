@@ -1,12 +1,12 @@
 package co.ke.emun.feature.auth.domain.model
 
-/** Mirrors the Postgres `user_role` enum — see backend/supabase/migrations/0001_extensions_and_enums.sql. */
+/** Mirrors the Firestore `users.role` field values (customer/worker/admin). */
 enum class UserRole {
     CUSTOMER,
     WORKER,
     ADMIN;
 
-    /** Value stored in `public.users.role` / passed as signup metadata. */
+    /** Value stored in the Firestore `users/{uid}.role` field. */
     val wireValue: String get() = name.lowercase()
 
     companion object {

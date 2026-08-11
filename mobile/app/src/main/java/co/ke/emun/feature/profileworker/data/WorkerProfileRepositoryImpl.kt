@@ -3,80 +3,73 @@ package co.ke.emun.feature.profileworker.data
 import co.ke.emun.feature.profileworker.domain.model.WorkerProfileDetail
 import co.ke.emun.feature.profileworker.domain.model.WorkerProfileUpdate
 import co.ke.emun.feature.profileworker.domain.repository.WorkerProfileRepository
-import io.github.jan_tennert.supabase.SupabaseClient
-import io.github.jan_tennert.supabase.auth.auth
-import io.github.jan_tennert.supabase.postgrest.postgrest
-import io.github.jan_tennert.supabase.postgrest.query.Columns
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private const val SELECT_COLUMNS =
-    "user_id, business_name, bio, primary_category_id, years_experience, county, town, languages, " +
-        "starting_price_cents, emergency_service, is_paused, verification_status, rating_avg, rating_count, " +
-        "completed_jobs_count, repeat_customer_count, " +
-        "users(full_name, avatar_url, phone_number), categories(name), portfolio_media(url)"
-
 @Singleton
 class WorkerProfileRepositoryImpl @Inject constructor(
-    private val supabase: SupabaseClient,
+    private val auth: FirebaseAuth,
+    private val firestore: FirebaseFirestore,
 ) : WorkerProfileRepository {
 
     override suspend fun getWorkerProfile(workerId: String): Result<WorkerProfileDetail> = runCatching {
-        supabase.postgrest.from("worker_profiles")
-            .select(columns = Columns.raw(SELECT_COLUMNS)) { filter { eq("user_id", workerId) } }
-            .decodeSingle<WorkerProfileRowDto>()
-            .toDomain()
+        val doc = firestore.collection("workerProfiles").document(workerId).get().await()
+        if (!doc.exists()) error("Worker not found")
+        val portfolio = firestore.collection("workerProfiles").document(workerId)
+            .collection("portfolioMedia").get().await()
+
+        WorkerProfileDetail(
+            userId = workerId,
+            fullName = doc.getString("fullName") ?: "",
+            avatarUrl = doc.getString("avatarUrl"),
+            phoneNumber = doc.getString("phoneNumber"),
+            businessName = doc.getString("businessName"),
+            bio = doc.getString("bio"),
+            primaryCategoryId = doc.getString("primaryCategoryId"),
+            primaryCategoryName = doc.getString("primaryCategoryName"),
+            yearsExperience = (doc.getLong("yearsExperience") ?: 0).toInt(),
+            county = doc.getString("county"),
+            town = doc.getString("town"),
+            languages = (doc.get("languages") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+            startingPriceCents = doc.getLong("startingPriceCents")?.toInt(),
+            emergencyService = doc.getBoolean("emergencyService") ?: false,
+            isPaused = doc.getBoolean("isPaused") ?: false,
+            verificationStatus = doc.getString("verificationStatus") ?: "unverified",
+            ratingAvg = doc.getDouble("ratingAvg") ?: 0.0,
+            ratingCount = (doc.getLong("ratingCount") ?: 0).toInt(),
+            completedJobsCount = (doc.getLong("completedJobsCount") ?: 0).toInt(),
+            repeatCustomerCount = (doc.getLong("repeatCustomerCount") ?: 0).toInt(),
+            portfolioImageUrls = portfolio.documents.mapNotNull { it.getString("url") },
+        )
     }
 
-    override suspend fun getOwnWorkerProfile(): Result<WorkerProfileDetail> = runCatching {
-        val userId = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
-        getWorkerProfile(userId).getOrThrow()
+    override suspend fun getOwnWorkerProfile(): Result<WorkerProfileDetail> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return getWorkerProfile(uid)
     }
 
     override suspend fun updateOwnProfile(update: WorkerProfileUpdate): Result<Unit> = runCatching {
-        val userId = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
-        supabase.postgrest.from("worker_profiles").update(
-            UpdateWorkerProfileDto(
-                businessName = update.businessName,
-                bio = update.bio,
-                primaryCategoryId = update.primaryCategoryId,
-                yearsExperience = update.yearsExperience,
-                county = update.county,
-                town = update.town,
-                languages = update.languages,
-                startingPriceCents = update.startingPriceCents,
-                emergencyService = update.emergencyService,
+        val uid = auth.currentUser?.uid ?: error("Not signed in")
+        firestore.collection("workerProfiles").document(uid).update(
+            mapOf(
+                "businessName" to update.businessName,
+                "bio" to update.bio,
+                "primaryCategoryId" to update.primaryCategoryId,
+                "yearsExperience" to update.yearsExperience,
+                "county" to update.county,
+                "town" to update.town,
+                "languages" to update.languages,
+                "startingPriceCents" to update.startingPriceCents,
+                "emergencyService" to update.emergencyService,
             ),
-        ) { filter { eq("user_id", userId) } }
+        ).await()
     }
 
     override suspend fun setPaused(paused: Boolean): Result<Unit> = runCatching {
-        val userId = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
-        supabase.postgrest.from("worker_profiles")
-            .update(UpdatePausedDto(paused)) { filter { eq("user_id", userId) } }
+        val uid = auth.currentUser?.uid ?: error("Not signed in")
+        firestore.collection("workerProfiles").document(uid).update("isPaused", paused).await()
     }
-
-    private fun WorkerProfileRowDto.toDomain() = WorkerProfileDetail(
-        userId = userId,
-        fullName = users?.fullName ?: "",
-        avatarUrl = users?.avatarUrl,
-        phoneNumber = users?.phoneNumber,
-        businessName = businessName,
-        bio = bio,
-        primaryCategoryId = primaryCategoryId,
-        primaryCategoryName = categories?.name,
-        yearsExperience = yearsExperience,
-        county = county,
-        town = town,
-        languages = languages,
-        startingPriceCents = startingPriceCents,
-        emergencyService = emergencyService,
-        isPaused = isPaused,
-        verificationStatus = verificationStatus,
-        ratingAvg = ratingAvg,
-        ratingCount = ratingCount,
-        completedJobsCount = completedJobsCount,
-        repeatCustomerCount = repeatCustomerCount,
-        portfolioImageUrls = portfolioMedia.map { it.url },
-    )
 }

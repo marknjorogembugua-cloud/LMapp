@@ -8,132 +8,89 @@ import co.ke.emun.core.storage.sync.SyncScheduler
 import co.ke.emun.feature.booking.domain.model.Booking
 import co.ke.emun.feature.booking.domain.model.BookingStatus
 import co.ke.emun.feature.booking.domain.repository.BookingRepository
-import io.github.jan_tennert.supabase.SupabaseClient
-import io.github.jan_tennert.supabase.auth.auth
-import io.github.jan_tennert.supabase.postgrest.postgrest
-import io.github.jan_tennert.supabase.postgrest.query.Columns
-import io.github.jan_tennert.supabase.postgrest.query.Order
-import io.github.jan_tennert.supabase.realtime.PostgresAction
-import io.github.jan_tennert.supabase.realtime.channel
-import io.github.jan_tennert.supabase.realtime.postgresChangeFlow
-import io.github.jan_tennert.supabase.realtime.realtime
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Filter
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import java.time.Instant
+import kotlinx.coroutines.tasks.await
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private const val SELECT_COLUMNS =
-    "id, customer_id, worker_id, status, scheduled_at, job_description, address_text, address_lat, address_lng, " +
-        "budget_cents, agreed_price_cents, special_instructions, updated_at, " +
-        "users!bookings_customer_id_fkey(full_name, avatar_url, phone_number), " +
-        "worker_profiles!bookings_worker_id_fkey(users(full_name, avatar_url, phone_number))"
+@Serializable
+data class PendingBookingDto(
+    val workerId: String, val customerId: String, val scheduledAtMillis: Long, val jobDescription: String,
+    val addressText: String, val addressLat: Double?, val addressLng: Double?, val budgetCents: Int?, val specialInstructions: String?,
+)
 
-// NOTE (see feature/auth/data/AuthRepositoryImpl.kt's header note for the
-// standing caveat on supabase-kt API surface): the exact realtime builder
-// shape here (`channel().postgresChangeFlow<PostgresAction.Update>`,
-// `.subscribe()`) is the pattern documented for supabase-kt 2.x at the time
-// of writing — verify against the resolved version.
 @Singleton
 class BookingRepositoryImpl @Inject constructor(
-    private val supabase: SupabaseClient,
+    private val auth: FirebaseAuth,
+    private val firestore: FirebaseFirestore,
+    private val functions: FirebaseFunctions,
     private val bookingDao: BookingDao,
     private val syncQueueDao: SyncQueueDao,
     private val syncScheduler: SyncScheduler,
 ) : BookingRepository {
 
-    override fun observeBookings(): Flow<List<Booking>> =
-        bookingDao.observeAll().map { entities -> entities.map { it.toDomain() } }
+    override fun observeBookings(): Flow<List<Booking>> = bookingDao.observeAll().map { entities -> entities.map { it.toDomain() } }
 
     override suspend fun refresh(): Result<Unit> = runCatching {
-        val userId = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
-
-        val rows = supabase.postgrest.from("bookings")
-            .select(columns = Columns.raw(SELECT_COLUMNS)) {
-                filter { or { eq("customer_id", userId); eq("worker_id", userId) } }
-                order("updated_at", Order.DESCENDING)
-            }
-            .decodeList<BookingRowDto>()
-
-        bookingDao.upsertAll(rows.map { it.toEntity(userId) })
+        val uid = auth.currentUser?.uid ?: error("Not signed in")
+        val snap = firestore.collection("bookings")
+            .where(Filter.or(Filter.equalTo("customerId", uid), Filter.equalTo("workerId", uid)))
+            .get().await()
+        bookingDao.upsertAll(snap.documents.map { it.toEntity(uid) })
     }
 
     override fun observeBooking(bookingId: String): Flow<Booking?> = callbackFlow {
-        suspend fun fetchAndEmit() {
-            val userId = supabase.auth.currentUserOrNull()?.id
-            val row = runCatching {
-                supabase.postgrest.from("bookings")
-                    .select(columns = Columns.raw(SELECT_COLUMNS)) { filter { eq("id", bookingId) } }
-                    .decodeSingle<BookingRowDto>()
-            }.getOrNull()
-            if (row != null && userId != null) {
-                val entity = row.toEntity(userId)
-                bookingDao.upsert(entity)
-                trySend(entity.toDomain())
+        val uid = auth.currentUser?.uid
+        val registration = firestore.collection("bookings").document(bookingId)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null && snap.exists() && uid != null) {
+                    val entity = snap.toEntity(uid)
+                    trySend(entity.toDomain())
+                    // launch on this callbackFlow's own ProducerScope (cancelled
+                    // together with the listener in awaitClose below) rather
+                    // than GlobalScope, since the listener callback itself
+                    // isn't a suspend context.
+                    launch { bookingDao.upsert(entity) }
+                }
             }
-        }
-
-        fetchAndEmit()
-
-        val channel = supabase.realtime.channel("booking-$bookingId")
-        val changeFlow = channel.postgresChangeFlow<PostgresAction.Update>(schema = "public") {
-            table = "bookings"
-            filter("id", io.github.jan_tennert.supabase.postgrest.query.FilterOperator.EQ, bookingId)
-        }
-        val job = changeFlow.onEach { fetchAndEmit() }.launchIn(this)
-        channel.subscribe()
-
-        awaitClose {
-            job.cancel()
-            launch { channel.unsubscribe() }
-        }
+        awaitClose { registration.remove() }
     }
 
     override suspend fun createBooking(
-        workerId: String,
-        scheduledAtEpochMillis: Long,
-        jobDescription: String,
-        addressText: String,
-        addressLat: Double?,
-        addressLng: Double?,
-        budgetCents: Int?,
-        specialInstructions: String?,
+        workerId: String, scheduledAtEpochMillis: Long, jobDescription: String, addressText: String,
+        addressLat: Double?, addressLng: Double?, budgetCents: Int?, specialInstructions: String?,
     ): Result<String> = runCatching {
-        val userId = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
-        val payload = InsertBookingDto(
-            customerId = userId,
-            workerId = workerId,
-            scheduledAt = Instant.ofEpochMilli(scheduledAtEpochMillis).toString(),
-            jobDescription = jobDescription,
-            addressText = addressText,
-            addressLat = addressLat,
-            addressLng = addressLng,
-            budgetCents = budgetCents,
-            specialInstructions = specialInstructions,
+        val uid = auth.currentUser?.uid ?: error("Not signed in")
+        val payload = mapOf(
+            "customerId" to uid, "workerId" to workerId, "status" to "requested",
+            "scheduledAt" to Timestamp(scheduledAtEpochMillis / 1000, 0),
+            "jobDescription" to jobDescription, "addressText" to addressText,
+            "addressLat" to addressLat, "addressLng" to addressLng,
+            "budgetCents" to budgetCents, "specialInstructions" to specialInstructions,
+            "createdAt" to Timestamp.now(), "updatedAt" to Timestamp.now(),
         )
-
         try {
-            val inserted = supabase.postgrest.from("bookings").insert(payload) { select() }
-                .decodeSingle<InsertedBookingIdDto>()
-            inserted.id
+            firestore.collection("bookings").add(payload).await().id
         } catch (t: Throwable) {
-            // Offline (or otherwise unreachable): queue for SyncWorker rather
-            // than losing the request — see docs/PRD.md FR "offline-friendly".
-            // There's no local booking id to hand back yet, so the caller
-            // (BookingCreateViewModel) surfaces "queued" rather than
-            // navigating to a detail screen that doesn't exist yet.
             syncQueueDao.enqueue(
                 SyncQueueEntity(
                     entityType = "booking.create",
-                    payloadJson = kotlinx.serialization.json.Json.encodeToString(InsertBookingDto.serializer(), payload),
+                    payloadJson = Json.encodeToString(
+                        PendingBookingDto.serializer(),
+                        PendingBookingDto(workerId, uid, scheduledAtEpochMillis, jobDescription, addressText, addressLat, addressLng, budgetCents, specialInstructions),
+                    ),
                     createdAt = System.currentTimeMillis(),
                 ),
             )
@@ -142,88 +99,58 @@ class BookingRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun accept(bookingId: String): Result<Unit> = transition(bookingId, BookingStatus.CONFIRMED, null)
-    override suspend fun decline(bookingId: String, reason: String?): Result<Unit> = transition(bookingId, BookingStatus.DECLINED, reason)
-    override suspend fun start(bookingId: String): Result<Unit> = transition(bookingId, BookingStatus.IN_PROGRESS, null)
-    override suspend fun complete(bookingId: String): Result<Unit> = transition(bookingId, BookingStatus.COMPLETED, null)
-    override suspend fun cancel(bookingId: String, reason: String?): Result<Unit> = transition(bookingId, BookingStatus.CANCELLED, reason)
+    override suspend fun accept(bookingId: String) = transition(bookingId, BookingStatus.CONFIRMED, null)
+    override suspend fun decline(bookingId: String, reason: String?) = transition(bookingId, BookingStatus.DECLINED, reason)
+    override suspend fun start(bookingId: String) = transition(bookingId, BookingStatus.IN_PROGRESS, null)
+    override suspend fun complete(bookingId: String) = transition(bookingId, BookingStatus.COMPLETED, null)
+    override suspend fun cancel(bookingId: String, reason: String?) = transition(bookingId, BookingStatus.CANCELLED, reason)
 
     private suspend fun transition(bookingId: String, newStatus: BookingStatus, reason: String?): Result<Unit> = runCatching {
-        supabase.postgrest.rpc(
-            "transition_booking",
-            buildJsonObject {
-                put("p_booking_id", bookingId)
-                put("p_new_status", newStatus.wireValue)
-                put("p_reason", reason?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
-            },
-        )
+        functions.getHttpsCallable("transitionBooking")
+            .call(mapOf("bookingId" to bookingId, "newStatus" to newStatus.wireValue, "reason" to reason))
+            .await()
         Unit
     }
 
     override suspend fun counter(bookingId: String, priceCents: Int, scheduledAtEpochMillis: Long?): Result<Unit> = runCatching {
-        supabase.postgrest.rpc(
-            "counter_booking",
-            buildJsonObject {
-                put("p_booking_id", bookingId)
-                put("p_price_cents", priceCents)
-                put(
-                    "p_scheduled_at",
-                    scheduledAtEpochMillis?.let { JsonPrimitive(Instant.ofEpochMilli(it).toString()) }
-                        ?: kotlinx.serialization.json.JsonNull,
-                )
-            },
-        )
+        functions.getHttpsCallable("counterBooking")
+            .call(mapOf("bookingId" to bookingId, "priceCents" to priceCents, "scheduledAt" to scheduledAtEpochMillis?.let { java.time.Instant.ofEpochMilli(it).toString() }))
+            .await()
         Unit
     }
 
     override suspend fun acceptCounter(bookingId: String): Result<Unit> = runCatching {
-        supabase.postgrest.rpc("accept_counter", buildJsonObject { put("p_booking_id", bookingId) })
+        functions.getHttpsCallable("acceptCounter").call(mapOf("bookingId" to bookingId)).await()
         Unit
-    }
-
-    private fun BookingRowDto.toEntity(currentUserId: String): BookingEntity {
-        val isCustomer = customerId == currentUserId
-        val counterpartUser = if (isCustomer) workerProfile?.users else customerUser
-        return BookingEntity(
-            id = id,
-            customerId = customerId,
-            workerId = workerId,
-            categoryId = null,
-            status = status,
-            scheduledAt = Instant.parse(scheduledAt).toEpochMilli(),
-            jobDescription = jobDescription,
-            addressText = addressText,
-            addressLat = addressLat,
-            addressLng = addressLng,
-            budgetCents = budgetCents,
-            agreedPriceCents = agreedPriceCents,
-            specialInstructions = specialInstructions,
-            counterpartName = counterpartUser?.fullName ?: "",
-            counterpartAvatarUrl = counterpartUser?.avatarUrl,
-            counterpartPhone = counterpartUser?.phoneNumber,
-            isCustomerView = isCustomer,
-            updatedAt = Instant.parse(updatedAt).toEpochMilli(),
-        )
     }
 }
 
 class BookingQueuedOfflineException(cause: Throwable) : Exception("No connection — your booking request will be sent once you're back online.", cause)
 
+private fun DocumentSnapshot.toEntity(currentUserId: String): BookingEntity {
+    val customerId = getString("customerId") ?: ""
+    val workerId = getString("workerId") ?: ""
+    val isCustomer = customerId == currentUserId
+    return BookingEntity(
+        id = id, customerId = customerId, workerId = workerId, categoryId = getString("categoryId"),
+        status = getString("status") ?: "requested",
+        scheduledAt = getTimestamp("scheduledAt")?.toDate()?.time ?: 0L,
+        jobDescription = getString("jobDescription") ?: "", addressText = getString("addressText") ?: "",
+        addressLat = getDouble("addressLat"), addressLng = getDouble("addressLng"),
+        budgetCents = getLong("budgetCents")?.toInt(), agreedPriceCents = getLong("agreedPriceCents")?.toInt(),
+        specialInstructions = getString("specialInstructions"),
+        counterpartName = (if (isCustomer) getString("counterpartWorkerName") else getString("counterpartCustomerName")) ?: "",
+        counterpartAvatarUrl = if (isCustomer) getString("counterpartWorkerAvatarUrl") else getString("counterpartCustomerAvatarUrl"),
+        counterpartPhone = if (isCustomer) getString("counterpartWorkerPhone") else null,
+        isCustomerView = isCustomer,
+        updatedAt = getTimestamp("updatedAt")?.toDate()?.time ?: System.currentTimeMillis(),
+    )
+}
+
 private fun BookingEntity.toDomain() = Booking(
-    id = id,
-    customerId = customerId,
-    workerId = workerId,
-    status = BookingStatus.fromWireValue(status),
-    scheduledAtEpochMillis = scheduledAt,
-    jobDescription = jobDescription,
-    addressText = addressText,
-    addressLat = addressLat,
-    addressLng = addressLng,
-    budgetCents = budgetCents,
-    agreedPriceCents = agreedPriceCents,
-    specialInstructions = specialInstructions,
-    counterpartName = counterpartName,
-    counterpartAvatarUrl = counterpartAvatarUrl,
-    counterpartPhone = counterpartPhone,
-    isCustomerView = isCustomerView,
+    id = id, customerId = customerId, workerId = workerId, status = BookingStatus.fromWireValue(status),
+    scheduledAtEpochMillis = scheduledAt, jobDescription = jobDescription, addressText = addressText,
+    addressLat = addressLat, addressLng = addressLng, budgetCents = budgetCents, agreedPriceCents = agreedPriceCents,
+    specialInstructions = specialInstructions, counterpartName = counterpartName, counterpartAvatarUrl = counterpartAvatarUrl,
+    counterpartPhone = counterpartPhone, isCustomerView = isCustomerView,
 )

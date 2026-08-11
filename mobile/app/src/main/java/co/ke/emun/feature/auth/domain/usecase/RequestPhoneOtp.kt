@@ -1,24 +1,21 @@
 package co.ke.emun.feature.auth.domain.usecase
 
-import co.ke.emun.feature.auth.domain.model.UserRole
+import android.app.Activity
 import co.ke.emun.feature.auth.domain.repository.AuthRepository
 import javax.inject.Inject
 
 /** Business rule lives here, not in the ViewModel or the repository impl:
  * a phone number must be a plausible Kenyan E.164 number before we spend an
- * OTP send on it (Supabase Auth's own SMS-provider rate limit is the second
- * line of defense, not the first). */
+ * OTP send on it (Firebase Auth's own rate limit is the second line of
+ * defense, not the first). */
 class RequestPhoneOtp @Inject constructor(
     private val authRepository: AuthRepository,
 ) {
-    suspend operator fun invoke(phoneNumber: String, role: UserRole, fullName: String): Result<Unit> {
+    suspend operator fun invoke(activity: Activity, phoneNumber: String): Result<String> {
         if (!KENYAN_E164.matches(phoneNumber)) {
             return Result.failure(IllegalArgumentException("Enter a valid Kenyan phone number"))
         }
-        if (fullName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Enter your name"))
-        }
-        return authRepository.requestPhoneOtp(phoneNumber, role, fullName.trim())
+        return authRepository.requestPhoneOtp(activity, phoneNumber)
     }
 
     private companion object {

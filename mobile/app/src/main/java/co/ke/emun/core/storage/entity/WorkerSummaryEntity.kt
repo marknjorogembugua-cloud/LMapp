@@ -5,7 +5,7 @@ import androidx.room.PrimaryKey
 
 /**
  * Local cache of a `search_workers`/`home_feed` row (see
- * backend/supabase/migrations/0008_search.sql) — enough fields to render a
+ * backend/firebase/functions/src/search.ts) — enough fields to render a
  * worker card offline. [listKey] lets the same table serve multiple cached
  * lists (e.g. "search:<query-hash>", "home:nearby", "home:topRated",
  * "favorites") without them clobbering each other.

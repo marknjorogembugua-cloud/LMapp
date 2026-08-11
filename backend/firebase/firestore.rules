@@ -1,0 +1,121 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() { return request.auth != null; }
+    function isSelf(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function role() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    function isAdmin() { return isSignedIn() && role() == 'admin'; }
+
+    match /users/{uid} {
+      allow read: if isSelf(uid) || isAdmin();
+      allow update: if isSelf(uid); // used right after sign-in to set role/fullName — see feature/auth
+      allow create, delete: if false; // created by the onUserCreate Auth trigger only
+    }
+
+    match /customerProfiles/{uid} {
+      allow read, write: if isSelf(uid) || isAdmin();
+    }
+
+    match /categories/{id} {
+      allow read: if resource.data.isActive == true || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /workerProfiles/{uid} {
+      allow read: if (resource.data.verificationStatus == 'approved' && resource.data.isPaused == false)
+                     || isSelf(uid) || isAdmin();
+      allow update: if isSelf(uid) || isAdmin();
+      allow create: if isSelf(uid);
+
+      match /skills/{id} { allow read: if true; allow write: if isSelf(uid); }
+      match /workingHours/{id} { allow read: if true; allow write: if isSelf(uid); }
+      match /portfolioMedia/{id} { allow read: if true; allow write: if isSelf(uid); }
+      match /certificates/{id} { allow read: if true; allow write: if isSelf(uid); }
+    }
+
+    match /verificationRequests/{id} {
+      allow read: if isSignedIn() && (resource.data.workerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.workerId == request.auth.uid;
+      allow update: if false; // approve/reject via adminActions only
+    }
+
+    match /favorites/{id} {
+      allow read, write: if isSignedIn() && request.resource.data.customerId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.customerId == request.auth.uid;
+    }
+
+    match /trustBadges/{id} { allow read: if true; allow write: if false; }
+    match /workerTrustBadges/{id} { allow read: if true; allow write: if false; }
+
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == resource.data.customerId || request.auth.uid == resource.data.workerId || isAdmin());
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.customerId;
+      allow update, delete: if false; // transitionBooking/counterBooking (Admin SDK) only
+
+      match /media/{id} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn();
+      }
+      match /statusHistory/{id} {
+        allow read: if isSignedIn();
+        allow write: if false;
+      }
+    }
+
+    match /transactions/{id} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == resource.data.payerId || request.auth.uid == resource.data.payeeId || isAdmin());
+      allow write: if false; // mpesaStkPush / mpesaCallback / markCashPaid only
+    }
+
+    match /reviews/{id} {
+      allow read: if resource.data.status == 'visible' || isAdmin();
+      allow write: if false; // submitReview (Admin SDK) only
+    }
+
+    match /chatConversations/{id} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == resource.data.customerId || request.auth.uid == resource.data.workerId);
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.customerId;
+
+      match /messages/{id} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.auth.uid == request.resource.data.senderId;
+      }
+    }
+
+    match /notifications/{id} {
+      allow read, update: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if false; // server-side only
+    }
+
+    match /notificationPreferences/{id} {
+      allow read, write: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /deviceTokens/{token} {
+      allow read, write: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isSignedIn();
+    }
+
+    match /disputes/{id} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.raisedBy == request.auth.uid;
+      allow update: if false; // resolution via adminActions only
+
+      match /evidence/{id} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.uploadedBy == request.auth.uid;
+      }
+    }
+
+    match /auditLogs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+  }
+}

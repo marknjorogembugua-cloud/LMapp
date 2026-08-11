@@ -3,8 +3,8 @@
 # secrets in ~/.gradle/gradle.properties (outside the repo, never committed)
 # rather than a project-local file, so they can't accidentally get staged.
 #
-# EMUN_DEV_SUPABASE_URL=https://<dev-project-ref>.supabase.co
-# EMUN_DEV_SUPABASE_ANON_KEY=
-# EMUN_PROD_SUPABASE_URL=https://<prod-project-ref>.supabase.co
-# EMUN_PROD_SUPABASE_ANON_KEY=
 # MAPS_API_KEY=
+#
+# Firebase itself needs no Gradle property here — its project config comes
+# from app/google-services.json (see backend/firebase/README.md), read by
+# the google-services Gradle plugin, not from a property like this.

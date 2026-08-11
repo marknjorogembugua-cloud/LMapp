@@ -1,4 +1,6 @@
-# Emun — Database Schema (PostgreSQL)
+> **Stale — pending Firebase update.** This still describes the Postgres/Supabase schema; the project has since moved to Firebase (see [ARCHITECTURE.md](./ARCHITECTURE.md) §3). Table shapes/RLS below are a reference for translating to Firestore collections/Security Rules, not the current design. Code (backend/, mobile/) is the source of truth until this is rewritten.
+
+# Emun — Database Schema (PostgreSQL, pre-Firebase)
 
 Companion to [ARCHITECTURE.md](./ARCHITECTURE.md) · Last updated: 2026-08-10
 

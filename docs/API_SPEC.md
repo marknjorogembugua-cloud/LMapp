@@ -1,4 +1,6 @@
-# Emun — API Specification
+> **Stale — pending Firebase update.** This describes the Supabase-era API surface (PostgREST/RPC/Edge Functions); the project has since moved to Firebase (Firestore/Callable Functions — see [ARCHITECTURE.md](./ARCHITECTURE.md) §3). Kept as a reference for the *shape* of each operation, not the current interface. Code is authoritative until this is rewritten.
+
+# Emun — API Specification (Supabase-era, pre-Firebase)
 
 Companion to [ARCHITECTURE.md](./ARCHITECTURE.md) and [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · Last updated: 2026-08-10
 

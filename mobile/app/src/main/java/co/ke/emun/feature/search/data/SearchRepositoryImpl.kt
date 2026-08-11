@@ -1,19 +1,17 @@
 package co.ke.emun.feature.search.data
 
-import co.ke.emun.core.data.CategoryRowDto
-import co.ke.emun.core.data.WorkerSearchRowDto
+import co.ke.emun.core.data.asMapList
+import co.ke.emun.core.data.toCategory
+import co.ke.emun.core.data.toWorkerSummary
 import co.ke.emun.core.model.Category
 import co.ke.emun.core.model.WorkerSummary
 import co.ke.emun.core.storage.dao.WorkerSummaryDao
 import co.ke.emun.core.storage.entity.WorkerSummaryEntity
 import co.ke.emun.feature.search.domain.model.SearchFilters
 import co.ke.emun.feature.search.domain.repository.SearchRepository
-import io.github.jan_tennert.supabase.SupabaseClient
-import io.github.jan_tennert.supabase.postgrest.postgrest
-import io.github.jan_tennert.supabase.postgrest.query.Columns
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,66 +19,39 @@ private const val LAST_QUERY_LIST_KEY = "search:last"
 
 @Singleton
 class SearchRepositoryImpl @Inject constructor(
-    private val supabase: SupabaseClient,
+    private val functions: FirebaseFunctions,
+    private val firestore: FirebaseFirestore,
     private val workerSummaryDao: WorkerSummaryDao,
 ) : SearchRepository {
 
-    override suspend fun search(
-        filters: SearchFilters,
-        lat: Double?,
-        lng: Double?,
-        limit: Int,
-        offset: Int,
-    ): Result<List<WorkerSummary>> {
+    override suspend fun search(filters: SearchFilters, lat: Double?, lng: Double?, limit: Int, offset: Int): Result<List<WorkerSummary>> {
         val networkResult = runCatching {
-            val rows = supabase.postgrest.rpc(
-                "search_workers",
-                buildJsonObject {
-                    put("p_lat", lat?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_lng", lng?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_radius_km", JsonPrimitive(filters.radiusKm))
-                    put("p_category_id", filters.categoryId?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_min_price", filters.minPriceCents?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_max_price", filters.maxPriceCents?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_min_rating", filters.minRating?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("p_verified_only", JsonPrimitive(filters.verifiedOnly))
-                    put("p_emergency_only", JsonPrimitive(filters.emergencyOnly))
-                    put("p_sort", JsonPrimitive(filters.sort.wireValue))
-                    put("p_limit", JsonPrimitive(limit))
-                    put("p_offset", JsonPrimitive(offset))
-                },
-            ).decodeList<WorkerSearchRowDto>()
+            val payload = mapOf(
+                "lat" to lat, "lng" to lng, "radiusKm" to filters.radiusKm,
+                "categoryId" to filters.categoryId, "minPrice" to filters.minPriceCents, "maxPrice" to filters.maxPriceCents,
+                "minRating" to filters.minRating, "verifiedOnly" to filters.verifiedOnly, "emergencyOnly" to filters.emergencyOnly,
+                "sort" to filters.sort.wireValue, "limit" to limit,
+                // offset isn't supported server-side yet (see searchWorkers) — client
+                // paginates by re-requesting with a growing `limit` for now.
+            )
+            val result = functions.getHttpsCallable("searchWorkers").call(payload).await()
+            val rows = (result.data as? List<Any?>)?.mapNotNull { (it as? Map<String, Any?>) } ?: emptyList()
+            val workers = rows.map { it.toWorkerSummary() }
 
-            // Only the first page is cached — a good-enough offline story for
-            // "show me what I saw a minute ago" (docs/SRS.md FR-SEARCH-3)
-            // without needing to model paginated cache invalidation.
             if (offset == 0) {
                 workerSummaryDao.replaceList(
                     LAST_QUERY_LIST_KEY,
-                    rows.mapIndexed { i, w ->
+                    workers.mapIndexed { i, w ->
                         WorkerSummaryEntity(
-                            listKey = LAST_QUERY_LIST_KEY,
-                            userId = w.userId,
-                            fullName = w.fullName,
-                            avatarUrl = w.avatarUrl,
-                            businessName = w.businessName,
-                            primaryCategoryId = w.primaryCategoryId,
-                            startingPriceCents = w.startingPriceCents,
-                            ratingAvg = w.ratingAvg,
-                            ratingCount = w.ratingCount,
-                            completedJobsCount = w.completedJobsCount,
-                            yearsExperience = w.yearsExperience,
-                            verificationStatus = w.verificationStatus,
-                            emergencyService = w.emergencyService,
-                            distanceKm = w.distanceKm,
-                            sortIndex = i,
-                            cachedAt = System.currentTimeMillis(),
+                            LAST_QUERY_LIST_KEY, w.userId, w.fullName, w.avatarUrl, w.businessName, w.primaryCategoryId,
+                            w.startingPriceCents, w.ratingAvg, w.ratingCount, w.completedJobsCount, w.yearsExperience,
+                            if (w.isVerified) "approved" else "unverified", w.emergencyService, w.distanceKm, i,
+                            System.currentTimeMillis(),
                         )
                     },
                 )
             }
-
-            rows.map { it.toDomain() }
+            workers
         }
 
         if (networkResult.isSuccess || offset != 0) return networkResult
@@ -88,19 +59,9 @@ class SearchRepositoryImpl @Inject constructor(
         val cached = runCatching {
             workerSummaryDao.getListOnce(LAST_QUERY_LIST_KEY).map {
                 WorkerSummary(
-                    userId = it.userId,
-                    fullName = it.fullName,
-                    avatarUrl = it.avatarUrl,
-                    businessName = it.businessName,
-                    primaryCategoryId = it.primaryCategoryId,
-                    startingPriceCents = it.startingPriceCents,
-                    ratingAvg = it.ratingAvg,
-                    ratingCount = it.ratingCount,
-                    completedJobsCount = it.completedJobsCount,
-                    yearsExperience = it.yearsExperience,
-                    isVerified = it.verificationStatus == "approved",
-                    emergencyService = it.emergencyService,
-                    distanceKm = it.distanceKm,
+                    it.userId, it.fullName, it.avatarUrl, it.businessName, it.primaryCategoryId, it.startingPriceCents,
+                    it.ratingAvg, it.ratingCount, it.completedJobsCount, it.yearsExperience,
+                    it.verificationStatus == "approved", it.emergencyService, it.distanceKm,
                 )
             }
         }.getOrNull()
@@ -109,11 +70,7 @@ class SearchRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getCategories(): Result<List<Category>> = runCatching {
-        supabase.postgrest.from("categories")
-            .select(columns = Columns.raw("id, name, slug, icon_url, sort_order")) {
-                order("sort_order", io.github.jan_tennert.supabase.postgrest.query.Order.ASCENDING)
-            }
-            .decodeList<CategoryRowDto>()
-            .map { it.toDomain() }
+        firestore.collection("categories").whereEqualTo("isActive", true).orderBy("sortOrder").get().await()
+            .documents.map { doc -> (doc.data ?: emptyMap()).plus("id" to doc.id).toCategory() }
     }
 }

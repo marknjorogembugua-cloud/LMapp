@@ -1,5 +1,6 @@
 package co.ke.emun.feature.auth.presentation
 
+import android.app.Activity
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,7 +22,7 @@ data class PhoneEntryUiState(
 )
 
 sealed interface PhoneEntryEvent {
-    data class OtpRequested(val phoneNumber: String) : PhoneEntryEvent
+    data class OtpRequested(val verificationId: String, val phoneNumber: String, val fullName: String, val role: UserRole) : PhoneEntryEvent
 }
 
 @HiltViewModel
@@ -46,17 +47,21 @@ class PhoneEntryViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(phoneNumber = value, errorMessage = null)
     }
 
-    fun onSubmit() {
+    fun onSubmit(activity: Activity) {
         val state = _uiState.value
         if (state.isSubmitting) return
+        if (state.fullName.isBlank()) {
+            _uiState.value = state.copy(errorMessage = "Enter your name")
+            return
+        }
 
         viewModelScope.launch {
             _uiState.value = state.copy(isSubmitting = true, errorMessage = null)
             val normalizedPhone = normalizeToE164(state.phoneNumber)
-            requestPhoneOtp(normalizedPhone, role, state.fullName)
-                .onSuccess {
+            requestPhoneOtp(activity, normalizedPhone)
+                .onSuccess { verificationId ->
                     _uiState.value = _uiState.value.copy(isSubmitting = false)
-                    _events.send(PhoneEntryEvent.OtpRequested(normalizedPhone))
+                    _events.send(PhoneEntryEvent.OtpRequested(verificationId, normalizedPhone, state.fullName.trim(), role))
                 }
                 .onFailure { error ->
                     _uiState.value = _uiState.value.copy(

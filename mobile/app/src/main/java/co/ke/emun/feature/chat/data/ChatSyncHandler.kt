@@ -1,31 +1,26 @@
 package co.ke.emun.feature.chat.data
 
 import co.ke.emun.core.storage.sync.SyncQueueHandler
-import io.github.jan_tennert.supabase.SupabaseClient
-import io.github.jan_tennert.supabase.postgrest.postgrest
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 
 class ChatSyncHandler @Inject constructor(
-    private val supabase: SupabaseClient,
+    private val firestore: FirebaseFirestore,
 ) : SyncQueueHandler {
 
     override val entityType = "chat.send_message"
 
     override suspend fun process(payloadJson: String) {
-        val dto = Json.decodeFromString(InsertMessageDto.serializer(), payloadJson)
-        try {
-            supabase.postgrest.from("chat_messages").insert(dto)
-        } catch (t: Throwable) {
-            // unique(conversation_id, client_message_id): if this message
-            // actually made it through before a connection drop (sendMessage's
-            // catch block can't tell network-timeout from server-error), the
-            // retry conflicts harmlessly here instead of duplicating — that
-            // specific case is fine to swallow. Anything else is a genuine
-            // failure and must propagate so SyncWorker retries instead of
-            // silently dropping the message.
-            val isDuplicate = t.message?.let { "duplicate" in it.lowercase() || "23505" in it } == true
-            if (!isDuplicate) throw t
-        }
+        val dto = Json.decodeFromString(PendingMessageDto.serializer(), payloadJson)
+        // The message document ID is the client message ID (see
+        // docs/DATABASE_SCHEMA.md chatConversations.messages) — a retried
+        // set() on the same ID is a harmless overwrite, not a duplicate.
+        firestore.collection("chatConversations").document(dto.conversationId)
+            .collection("messages").document(dto.clientMessageId)
+            .set(mapOf("senderId" to dto.senderId, "type" to dto.type, "content" to dto.content, "createdAt" to Timestamp.now()))
+            .await()
     }
 }

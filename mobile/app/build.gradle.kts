@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -35,16 +36,13 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            buildConfigField("String", "SUPABASE_URL", "\"${project.findProperty("EMUN_PROD_SUPABASE_URL") ?: ""}\"")
-            buildConfigField("String", "SUPABASE_ANON_KEY", "\"${project.findProperty("EMUN_PROD_SUPABASE_ANON_KEY") ?: ""}\"")
         }
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
-            // Point at your local `supabase start` stack (see backend/README.md) by
-            // default; override in local.properties (gitignored) for a shared dev project.
-            buildConfigField("String", "SUPABASE_URL", "\"${project.findProperty("EMUN_DEV_SUPABASE_URL") ?: "http://10.0.2.2:54321"}\"")
-            buildConfigField("String", "SUPABASE_ANON_KEY", "\"${project.findProperty("EMUN_DEV_SUPABASE_ANON_KEY") ?: ""}\"")
+            // No applicationIdSuffix: google-services.json is registered
+            // against co.ke.emun with no debug variant in the Firebase
+            // console — a suffixed package id would fail to match at
+            // runtime ("No matching client found").
         }
     }
 
@@ -103,12 +101,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
 
-    implementation(libs.supabase.postgrest)
-    implementation(libs.supabase.auth)
-    implementation(libs.supabase.realtime)
-    implementation(libs.supabase.storage)
-    implementation(libs.supabase.functions)
-    implementation(libs.ktor.client.okhttp)
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.coil.compose)
@@ -117,12 +109,16 @@ dependencies {
     implementation(libs.play.services.maps)
     implementation(libs.maps.compose)
 
-    // Requires google-services.json (not present in this scaffold — see
-    // mobile/README.md) and the com.google.gms.google-services plugin
-    // applied once that file exists; FCM calls no-op/fail at runtime until
-    // then, but the code compiles either way.
+    // Requires a real google-services.json at app/google-services.json (not
+    // present in this scaffold — see mobile/README.md and
+    // backend/firebase/README.md); the google-services plugin now fails the
+    // build without it, since Firebase is the entire backend, not just push.
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.functions)
+    implementation(libs.firebase.storage)
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 

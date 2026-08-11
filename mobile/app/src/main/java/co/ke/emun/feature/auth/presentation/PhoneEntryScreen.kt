@@ -1,5 +1,6 @@
 package co.ke.emun.feature.auth.presentation
 
+import android.app.Activity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,26 +18,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.ke.emun.R
+import co.ke.emun.feature.auth.domain.model.UserRole
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 fun PhoneEntryScreen(
-    onOtpRequested: (phoneNumber: String) -> Unit,
+    onOtpRequested: (verificationId: String, phoneNumber: String, fullName: String, role: UserRole) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: PhoneEntryViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val activity = LocalContext.current as Activity
 
     LaunchedEffect(Unit) {
         viewModel.events.collectLatest { event ->
             when (event) {
-                is PhoneEntryEvent.OtpRequested -> onOtpRequested(event.phoneNumber)
+                is PhoneEntryEvent.OtpRequested -> onOtpRequested(event.verificationId, event.phoneNumber, event.fullName, event.role)
             }
         }
     }
@@ -73,7 +77,7 @@ fun PhoneEntryScreen(
         }
 
         Button(
-            onClick = viewModel::onSubmit,
+            onClick = { viewModel.onSubmit(activity) },
             enabled = !uiState.isSubmitting && uiState.phoneNumber.isNotBlank() && uiState.fullName.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()

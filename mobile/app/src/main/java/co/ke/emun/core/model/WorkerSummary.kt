@@ -4,7 +4,7 @@ package co.ke.emun.core.model
  * Shared across feature/home, feature/search, feature/map, and
  * feature/favorites — all four render the same "worker card" shape, backed
  * by the same `search_workers`/`home_feed` RPCs (see
- * backend/supabase/migrations/0008_search.sql), so it lives in `core/model`
+ * backend/firebase/functions/src/search.ts), so it lives in `core/model`
  * rather than being duplicated per feature or owned by any single one.
  */
 data class WorkerSummary(

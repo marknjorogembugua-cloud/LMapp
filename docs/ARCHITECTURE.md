@@ -1,6 +1,6 @@
 # Emun — System Architecture
 
-Companion to [PRD.md](./PRD.md) and [SRS.md](./SRS.md) · Last updated: 2026-08-10
+Companion to [PRD.md](./PRD.md) and [SRS.md](./SRS.md) · Last updated: 2026-08-11
 
 Repo layout is a monorepo:
 
@@ -8,12 +8,12 @@ Repo layout is a monorepo:
 LMapp/
 ├── docs/         PRD, SRS, architecture, schema, API spec
 ├── mobile/       Native Android app (Kotlin, Jetpack Compose) — single app, role-based UI
-├── backend/      Supabase project: SQL migrations, RLS policies, Edge Functions
-├── admin-web/    Admin dashboard (Next.js), talks to Supabase directly
+├── backend/      Firebase project: Firestore rules, indexes, Cloud Functions
+├── admin-web/    Admin dashboard (Next.js), talks to Firebase directly
 └── .github/      CI/CD workflows
 ```
 
-There is no separately-hosted application server at launch. "Backend" means a Supabase project: managed Postgres, auto-generated REST (PostgREST), Auth, Realtime, Storage, and a small set of Edge Functions for logic that can't live in the database or client. This is the single biggest structural change from the original Flutter/NestJS plan, and it's a deliberate trade for solo-developer ops load: one platform to operate instead of an API server, a queue, a cache, and a socket gateway.
+There is no separately-hosted application server at launch. "Backend" means a Firebase project: Cloud Firestore (NoSQL document database), Firebase Auth, Cloud Storage, Cloud Functions for anything that can't live in a Security Rule or the client, and Cloud Messaging for push. This is the second backend pivot this project has made — the first was NestJS→Supabase for solo-dev ops reasons; this one is Supabase→Firebase per a direct product decision, not a technical failure of the Supabase design. The trade this time is different: Firestore's NoSQL document model replaces the relational Postgres schema (no joins, deliberate denormalization, no native geo-radius queries), in exchange for Google-account signup with no regional/payment friction and one of the most mature mobile SDK ecosystems available.
 
 ---
 
@@ -26,63 +26,54 @@ flowchart LR
         C[Admin Web Dashboard - Next.js]
     end
 
-    subgraph Supabase[Supabase Project]
-        PG[(PostgreSQL + PostGIS)]
-        RLS[Row Level Security]
-        REST[PostgREST auto API]
-        RPC[Postgres Functions / RPC]
-        RT[Realtime<br/>postgres_changes + broadcast/presence]
-        ST[(Storage buckets)]
-        AUTH[Supabase Auth - GoTrue]
-        EDGE[Edge Functions - Deno/TS]
-        CRON[pg_cron scheduled jobs]
-        WEBHOOK[Database Webhooks]
+    subgraph Firebase[Firebase Project]
+        FS[(Cloud Firestore)]
+        RULES[Security Rules]
+        CF[Cloud Functions<br/>Callable + HTTP + Triggers]
+        ST[(Cloud Storage)]
+        AUTH[Firebase Auth]
+        SCHED[Cloud Scheduler]
     end
 
     subgraph External
-        SMS[SMS Provider - OTP]
+        SMS[Phone Auth SMS delivery]
         GOOG[Google Sign-In]
         FCM[Firebase Cloud Messaging]
         MAPS[Google Maps Platform]
         DARAJA[Safaricom Daraja API]
     end
 
-    A --> REST
-    A --> RPC
-    A <--> RT
+    A --> FS
+    A --> CF
     A --> ST
     A --> AUTH
-    A --> EDGE
-    C --> REST
-    C --> RPC
-    C --> EDGE
+    C --> FS
+    C --> CF
 
-    REST --> PG
-    RPC --> PG
-    RT --> PG
-    PG --> RLS
-    EDGE --> PG
-    WEBHOOK --> EDGE
-    CRON --> EDGE
+    FS --> RULES
+    ST --> RULES
+    CF --> FS
+    CF --> ST
+    SCHED --> CF
 
     AUTH --> SMS
     AUTH --> GOOG
-    EDGE --> DARAJA
-    EDGE --> FCM
-    EDGE --> MAPS
+    CF --> DARAJA
+    CF --> FCM
+    CF --> MAPS
 ```
 
 ## 2. Native Android App Architecture (`mobile/`)
 
 ### 2.1 Principles
 
-- **Clean Architecture**, 3 layers per feature: `presentation` → `domain` → `data`, mirroring the original plan's shape — only the implementation technology changes.
+- **Clean Architecture**, 3 layers per feature: `presentation` → `domain` → `data`. This layering is exactly why the Supabase→Firebase migration is scoped the way it is (§2.7 below): every ViewModel and use case depends on a `domain` repository *interface*, never on Supabase or Firebase types directly, so only the `data` package per feature needed rewriting.
 - **Jetpack Compose** for UI (Material 3), **MVVM**: each screen has a `ViewModel` exposing a `StateFlow<UiState>`, no business logic in Composables.
 - **Hilt** for dependency injection (constructor injection everywhere, no service locators).
 - **Kotlin Coroutines + Flow** for async work; no callback-based APIs in `domain`/`data`.
-- **Offline-first**: **Room** (SQLite) for structured local cache (workers, bookings, chat messages, categories) plus a `sync_queue` table for pending offline writes; **DataStore** (not SharedPreferences) for session/prefs key-value data.
+- **Offline-first**: Firestore's own offline persistence cache now covers most read/write paths for free (see §2.5) — **Room** (SQLite) is scoped down to the cases Firestore's cache doesn't help with, plus a `sync_queue` table for the handful of writes that go through a Cloud Function rather than a direct Firestore write (those don't get Firestore's automatic offline queueing). **DataStore** (not SharedPreferences) for session/prefs key-value data.
 - **Feature-first folder structure**, same rationale as before: each module in the PRD maps to one folder, independently testable.
-- **`supabase-kt`** (the official Kotlin Supabase client) is the primary networking layer — it wraps Postgrest, Auth, Realtime, Storage, and Functions behind one typed client, so there's no separate Retrofit/OkHttp stack to maintain for CRUD calls. OkHttp is still used under the hood (via Ktor's OkHttp engine) and is where auth-token-refresh and request-tracing interceptors are attached.
+- **Firebase Android SDKs** (`firebase-auth-ktx`, `firebase-firestore-ktx`, `firebase-functions-ktx`, `firebase-storage-ktx`, `firebase-messaging-ktx`) are the networking layer, all via one `FirebaseModule` Hilt module providing each service singleton.
 
 ### 2.2 Folder Structure
 
@@ -102,7 +93,7 @@ mobile/
 │   │   │       └── Type.kt
 │   │   │
 │   │   ├── core/                       # Cross-cutting, no feature knowledge
-│   │   │   ├── network/                # Supabase client provider, auth-refresh interceptor, tracing
+│   │   │   ├── network/                # FirebaseModule: Auth/Firestore/Functions/Storage providers
 │   │   │   ├── storage/                # Room database, DAOs, DataStore, SyncQueueEntity
 │   │   │   ├── location/               # FusedLocationProviderClient wrapper, permission helpers
 │   │   │   ├── connectivity/           # Online/offline Flow (ConnectivityManager callback)
@@ -112,7 +103,7 @@ mobile/
 │   │   │
 │   │   ├── feature/
 │   │   │   ├── auth/
-│   │   │   │   ├── data/               # Repositories (Supabase Auth), local session cache
+│   │   │   │   ├── data/               # Repositories (Firebase Auth), local session cache
 │   │   │   │   ├── domain/             # Entities, repository interfaces, use cases
 │   │   │   │   └── presentation/       # Screens, ViewModels
 │   │   │   ├── onboardingworker/       # Verification flow: ID, selfie, phone, business license
@@ -144,16 +135,16 @@ mobile/
 ```
 feature/booking/
 ├── data/
-│   ├── dto/BookingDto.kt
+│   ├── dto/BookingDto.kt              # Firestore document (de)serialization
 │   ├── BookingRepositoryImpl.kt
-│   └── BookingLocalSource.kt          # Room-backed cache + offline sync_queue writes
+│   └── BookingLocalSource.kt          # Room-backed cache for the sync_queue path only
 ├── domain/
 │   ├── model/Booking.kt
-│   ├── repository/BookingRepository.kt         # interface
+│   ├── repository/BookingRepository.kt         # interface — UNCHANGED by the backend migration
 │   └── usecase/
 │       ├── CreateBooking.kt
 │       ├── RespondToBooking.kt
-│       └── ObserveBookingStatus.kt             # collects a Supabase Realtime Flow
+│       └── ObserveBookingStatus.kt             # collects a Firestore snapshots() Flow
 └── presentation/
     ├── BookingRequestScreen.kt
     ├── BookingDetailScreen.kt
@@ -163,63 +154,122 @@ feature/booking/
 
 ### 2.4 State Management Pattern
 
-- Each screen has a `ViewModel` (Hilt `@HiltViewModel`) exposing a single `StateFlow<UiState>` plus one-off `Channel`/`SharedFlow` for navigation/snackbar events — the Compose equivalent of the original plan's Riverpod `AsyncNotifier`.
+- Each screen has a `ViewModel` (Hilt `@HiltViewModel`) exposing a single `StateFlow<UiState>` plus one-off `Channel`/`SharedFlow` for navigation/snackbar events.
 - ViewModels call `domain` use cases, never `data` repositories directly — keeps business rules (e.g., "cannot book yourself", "counter-offer must be > 0") in the domain layer, unit-testable without Android/Compose test infrastructure.
-- Repository interfaces live in `domain`; implementations in `data` are bound via Hilt `@Binds`, making them swappable for tests (fake repositories).
+- Repository interfaces live in `domain`; implementations in `data` are bound via Hilt `@Binds`, making them swappable for tests (fake repositories) — and, as of this migration, swappable across backend providers without touching a single ViewModel.
 
 ### 2.5 Offline Strategy
 
-- All list/read paths (workers, categories, bookings, chat threads) write through to Room on success; reads use cache-then-network (show cached instantly, refresh in background via `Flow` combining the local DAO and a network refresh trigger).
-- Mutating actions (booking request, chat message, rating) insert an optimistic local row + a `sync_queue` entry; a `WorkManager` `CoroutineWorker`, constrained to `NetworkType.CONNECTED`, flushes the queue in order, resolving conflicts last-write-wins with the server as source of truth on conflict.
-- Media (images/voice notes) are compressed client-side (`Bitmap` downscaling / re-encoding for images, low-bitrate AAC for voice notes) and uploaded to Supabase Storage via resumable upload where available; failed uploads retry with backoff through the same `sync_queue` mechanism.
+- **Firestore's built-in offline persistence** (enabled by default on Android) now does most of what the app's own cache-then-network logic used to do by hand: reads are served from a local cache instantly and reconciled when a listener reconnects, and *direct Firestore writes* (favorites, chat messages, most profile edits) are queued locally by the SDK itself and replayed on reconnect — no app-level `sync_queue` entry needed for these.
+- **The `sync_queue` (Room) + WorkManager path is scoped down, not removed**: it's still needed for the handful of writes that must go through a **Callable Cloud Function** rather than a direct Firestore write (booking state transitions, cash-payment marking, review submission) — those calls don't benefit from Firestore's offline write queue, since a Cloud Function isn't a Firestore document write. Booking creation and chat messages fall into this category and keep their own offline-queue handling exactly as before; everything else that used to need a hand-rolled cache-then-network path (categories, worker lists, favorites) can now lean on Firestore's cache directly.
+- Media (images/voice notes) are compressed client-side (`Bitmap` downscaling / re-encoding for images, low-bitrate AAC for voice notes) and uploaded to Cloud Storage via `putFile`'s built-in resumable upload; failed uploads retry with backoff through the Storage SDK's own retry policy, not the `sync_queue`.
 
 ### 2.6 Design System
 
 - Material 3, rounded cards, large (≥48dp) tap targets, bottom navigation (Home / Search / Bookings / Chat / Profile), light + dark theme tokens defined once in `app/theme`.
 - Category icons and trust badges are a shared vector-drawable set bundled in `res/drawable`, not fetched per-request, to stay fast offline.
 
-## 3. Supabase Backend Architecture (`backend/`)
+### 2.7 What Changed From the Supabase Version (and What Didn't)
+
+Since this is the second time this document has described a backend swap, it's worth being explicit about the blast radius:
+
+| Layer | Changed? |
+|---|---|
+| `domain/model`, `domain/repository` (interfaces), `domain/usecase` | **No** — identical across both backends |
+| `presentation` (ViewModels, Composables) | **No** — depends only on `domain`, never saw Supabase or Firebase types |
+| `data` (repository implementations, DTOs) | **Yes** — every feature's `data` package rewritten against Firestore/Cloud Functions/Storage instead of Postgrest/RPC/Realtime/Supabase Storage |
+| `core/network` | **Yes** — `SupabaseModule` → `FirebaseModule` |
+| `core/storage` (Room) | **Reduced scope**, not rewritten — same entities/DAOs, fewer of them actually needed now that Firestore's cache covers direct-write paths |
+| Backend (`backend/`) | **Full rewrite** — SQL migrations/RLS/Postgres functions/Edge Functions all replaced by Firestore data model/Security Rules/Cloud Functions, see §3 |
+
+## 3. Firebase Backend Architecture (`backend/`)
 
 ### 3.1 Principles
 
-- **Database-centric, not API-centric**: as much behavior as possible is expressed as Postgres — tables, constraints, triggers, and `SECURITY DEFINER` functions — rather than application code, because that's the layer Supabase makes free to scale and free to keep consistent (transactions, not distributed calls).
-- **RLS is the authorization layer**, not a guard clause in a controller. Every table starts `ENABLE ROW LEVEL SECURITY` with a default-deny posture; policies are added explicitly per role/operation. This is a stronger guarantee than the original NestJS `RolesGuard` approach — a bug in Edge Function or Android code cannot leak a row a policy doesn't allow, because Postgres itself enforces it on every query, including ones from the Supabase Studio UI or a leaked anon key.
-- **Three tiers of backend logic**, used in this priority order:
-  1. **RLS policies** — pure access control (who can see/write which rows). No business logic.
-  2. **Postgres functions (RPC)**, `SECURITY DEFINER` where needed — anything that must be atomic and DB-local: the booking state machine, badge recomputation, denormalized counter updates (`rating_avg`, `completed_jobs_count`). Called from the client via `supabase.rpc('fn_name', {...})`.
-  3. **Edge Functions** (Deno + TypeScript) — anything that needs the outside world: calling Daraja, calling Google Distance Matrix, sending FCM pushes, receiving the M-Pesa callback webhook. Also used for privileged admin mutations where you want a single audited chokepoint that runs with the service-role key server-side, never shipped to a client.
-- **No ORM, no separate migration tool** — the Supabase CLI's SQL migration files (`supabase/migrations/*.sql`) are the single source of truth for schema, matching [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) directly (that file *is* effectively the migration content, not a design to translate into a Prisma schema).
+- **Security Rules are the authorization layer**, not a guard clause in a controller — the direct Firestore equivalent of what RLS was for Postgres. Every collection is default-deny; rules are added explicitly per collection/operation, evaluated by Firestore itself on every read and write, so a bug in a Cloud Function or the Android app cannot leak a document a rule doesn't allow.
+- **Three tiers of backend logic**, same shape as the Supabase version, different technology per tier:
+  1. **Security Rules (`firestore.rules`, `storage.rules`)** — pure access control (who can read/write which documents/objects). No business logic.
+  2. **Callable Cloud Functions**, using the Admin SDK (which bypasses Security Rules by design) — anything that must be atomic across documents: the booking state machine, review submission + rating recompute, denormalized counter updates. Firestore transactions (`runTransaction`) give the same atomicity guarantee a Postgres `SECURITY DEFINER` function had, just expressed as a document-level read-modify-write instead of SQL.
+  3. **HTTP Cloud Functions** — anything the outside world calls into: the Daraja M-Pesa callback webhook. Scheduled functions (Cloud Scheduler → Pub/Sub → Cloud Function) cover what `pg_cron` did for payment reconciliation.
+- **No relational joins, deliberate denormalization**: where the Postgres schema relied on a `JOIN` or a Postgrest embed (e.g., a booking's counterpart name/avatar), the Firestore documents carry a denormalized copy of that data instead, kept in sync by the Cloud Function that owns the write (see [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) for exactly which fields are denormalized where and why).
+- **No native geo-radius queries**: Firestore has no PostGIS equivalent. Worker documents carry a **geohash** field (via the `ngeohash` library) alongside raw `lat`/`lng`; "nearby workers" queries do a geohash bounding-box range query (the standard Firestore geo-query pattern) and then filter/sort by exact Haversine distance in the Cloud Function, discarding the small number of false positives a bounding box admits. This is a known, well-documented limitation of the pattern (not a bug to fix later) — acceptable at Emun's launch scale.
 
 ### 3.2 Folder Structure
 
 ```
 backend/
-├── supabase/
-│   ├── config.toml                 # Local dev stack config (Supabase CLI)
-│   ├── migrations/
-│   │   ├── 0001_extensions_and_enums.sql
-│   │   ├── 0002_users_and_profiles.sql
-│   │   ├── 0003_bookings.sql
-│   │   ├── 0004_payments.sql
-│   │   ├── 0005_chat.sql
-│   │   ├── 0006_notifications_disputes_audit.sql
-│   │   └── 0007_rls_policies.sql
-│   ├── seed.sql                    # Categories, trust badge definitions, dev fixture data
-│   │
-│   └── functions/
-│       ├── _shared/                # CORS headers, service-role client factory, zod schemas
-│       ├── mpesa-stk-push/         # POST: initiate Daraja STK push
-│       ├── mpesa-callback/         # POST: Daraja webhook (public, signature-checked)
-│       ├── payment-reconciliation/ # invoked on a pg_cron schedule
-│       ├── booking-notify/         # invoked by a Database Webhook on bookings/transactions/reviews insert-update
-│       ├── search-workers/         # complex geo + filter + sort query (PostGIS), exposed as an RPC-style function
-│       ├── maps-eta/               # proxy to Google Distance Matrix (keeps the server key off-device)
-│       └── admin-actions/          # suspend user, approve/reject verification, refund, feature worker
+├── firebase.json                   # Project config: firestore, storage, functions, emulators
+├── .firebaserc                     # Project aliases (dev/staging/production)
+├── firestore.rules
+├── firestore.indexes.json          # Composite indexes (geohash range + filter queries need these)
+├── storage.rules
 │
-└── .env.example                    # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (functions only), DARAJA_*, FCM_*, MAPS_SERVER_KEY
+└── functions/
+    ├── package.json                # Node.js 20, TypeScript
+    ├── tsconfig.json
+    └── src/
+        ├── index.ts                 # Exports every function below
+        ├── shared/                  # zod schemas, geohash helpers, Daraja client, FCM helpers
+        ├── auth/
+        │   └── onUserCreate.ts      # Auth trigger: creates the matching Firestore users/{uid} doc
+        ├── bookings/
+        │   ├── transitionBooking.ts       # Callable: accept/decline/start/complete/cancel
+        │   ├── counterBooking.ts          # Callable: worker counter-offer
+        │   └── acceptCounter.ts           # Callable: customer accepts a counter-offer
+        ├── search/
+        │   ├── searchWorkers.ts     # Callable: geohash + filter + sort query
+        │   └── getHomeFeed.ts       # Callable: aggregates nearby/top-rated/categories
+        ├── map/
+        │   └── getNearbyWorkerPins.ts      # Callable: lightweight pin payload for the map view
+        ├── payments/
+        │   ├── mpesaStkPush.ts      # Callable: initiates a Daraja STK push
+        │   ├── mpesaCallback.ts     # HTTP: public Daraja webhook (shared-secret checked)
+        │   ├── markCashPaid.ts      # Callable
+        │   └── paymentReconciliation.ts    # Scheduled (Cloud Scheduler)
+        ├── reviews/
+        │   ├── submitReview.ts      # Callable
+        │   └── onReviewCreate.ts    # Firestore trigger: recomputes worker rating/badges
+        ├── chat/
+        │   └── getOrCreateConversation.ts  # Callable
+        ├── notifications/
+        │   └── onNotificationCreate.ts     # Firestore trigger: sends the FCM push
+        └── admin/
+            └── adminActions.ts      # Callable, multiplexed by an `action` field (see §5)
 ```
 
-### 3.3 Booking State Machine
+### 3.3 Data Model (overview — full detail in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md))
+
+Top-level collections mirror the old Postgres tables where the access pattern is the same; one-to-many relationships that were child tables (worker skills, working hours, portfolio media, booking status history, chat messages) become **subcollections** under their parent document, which is Firestore's native way to express "these rows always belong to exactly one parent and are always queried through it":
+
+```
+users/{userId}
+customerProfiles/{userId}
+categories/{categoryId}
+workerProfiles/{userId}
+  ├── skills/{skillId}
+  ├── workingHours/{dayOfWeek}
+  ├── portfolioMedia/{mediaId}
+  └── certificates/{certId}
+verificationRequests/{requestId}
+favorites/{customerId_workerId}
+trustBadges/{badgeId}
+workerTrustBadges/{workerId_badgeId}
+bookings/{bookingId}
+  ├── media/{mediaId}
+  └── statusHistory/{historyId}
+transactions/{transactionId}
+reviews/{reviewId}
+chatConversations/{conversationId}
+  └── messages/{messageId}
+notifications/{notificationId}
+notificationPreferences/{userId_category}
+deviceTokens/{fcmToken}
+disputes/{disputeId}
+  └── evidence/{evidenceId}
+auditLogs/{logId}
+```
+
+### 3.4 Booking State Machine
 
 ```mermaid
 stateDiagram-v2
@@ -240,90 +290,88 @@ stateDiagram-v2
     disputed --> cancelled: admin resolves
 ```
 
-Implemented as a single Postgres function, `fn_transition_booking(booking_id uuid, new_status booking_status, actor_id uuid, reason text default null)`, `SECURITY DEFINER`, called via `supabase.rpc()`. It validates the transition against an explicit table (reject anything not listed), checks the caller is a party to the booking (or admin), updates `bookings.status`, and appends a row to `booking_status_history` — all inside one transaction, so there's no window where a client crash mid-flow leaves history and status inconsistent. This replaces the NestJS `bookings.service.ts` transition-table approach one-for-one, just moved into the database.
+Unchanged in shape from the Supabase version, re-implemented as a single Callable Cloud Function, `transitionBooking(bookingId, newStatus, reason?)`. Internally it opens a Firestore `runTransaction`, re-reads the booking document inside the transaction (never trusts a client-supplied "current status"), validates the transition against the same explicit table the Postgres function used, checks the caller is a party to the booking (or admin) via `context.auth.uid`, then writes the new status and appends a `statusHistory` subcollection document — all inside the one transaction, so there's no window where a client crash mid-flow leaves history and status inconsistent. Direct client writes to `bookings.status` are blocked in `firestore.rules`, forcing every transition through this function, the same chokepoint the Postgres RLS design enforced by omitting an UPDATE policy.
 
-### 3.4 Realtime Architecture (Chat + Live Status)
+### 3.5 Realtime Architecture (Chat + Live Status)
 
-- **`postgres_changes`** subscriptions replace the Socket.IO gateway: the Android app subscribes to `INSERT`/`UPDATE` events on `bookings` filtered to `id=eq.<bookingId>` for live status, and on `chat_messages` filtered to `conversation_id=eq.<id>` for new messages. Supabase Realtime reads these off the Postgres logical replication stream, so there's no separate event-emission code path to keep in sync with what's actually in the database — what's written is what's broadcast.
-- **Broadcast + Presence channels** (ephemeral, not database-backed) handle typing indicators and online/last-seen status — cheap, low-latency, and correctly *not* persisted (a `chat_messages` row per keystroke would be wrong).
-- RLS on `chat_messages` and `bookings` governs who can *subscribe* to which rows, same policies as REST reads — no separate authorization system for realtime.
-- REST (PostgREST) remains available in parallel for chat history (`GET /rest/v1/chat_messages?conversation_id=eq.<id>&order=created_at.asc`) so a client that missed realtime events can always reconcile by re-querying.
-- Delivery guarantee: at-least-once; client dedups by `client_message_id` (unique constraint on `(conversation_id, client_message_id)` already in the schema does this for free — a retried insert just conflicts and is treated as already-sent).
+- **Firestore `snapshots()` listeners** replace `postgres_changes`: the Android app attaches a listener to a specific booking document for live status, and to a conversation's `messages` subcollection (ordered by `createdAt`) for new messages. This is arguably simpler than the Supabase version — a snapshot listener *is* the query, so there's no separate "subscribe to a filter" step and no reconciliation gap between what a REST read returns and what the listener reports (they're backed by the same client-side cache).
+- **Typing indicators and online/last-seen status** use a lightweight `presence/{userId}` document per user with a short TTL-style pattern (a Cloud Function or the client itself refreshes a `lastActiveAt` timestamp; a stale value is treated as offline) rather than a separate ephemeral channel system — Firestore has no built-in ephemeral broadcast primitive the way Supabase Realtime's Broadcast channel is, so this is a deliberate simplification versus the previous design, not a missing feature.
+- Security Rules on `bookings` and `chatConversations/{id}/messages` govern who can *listen*, the same rules that govern reads — no separate authorization system for realtime.
+- Delivery guarantee: at-least-once; client dedups by `clientMessageId` (the message document ID *is* the client message ID, so a retried write is a no-op `set`, not a new document).
 
-### 3.5 Payments Architecture (M-Pesa Daraja)
+### 3.6 Payments Architecture (M-Pesa Daraja)
 
 ```mermaid
 sequenceDiagram
     participant App as Android App
-    participant Fn as Edge Function (mpesa-stk-push)
+    participant Fn as Callable Function (mpesaStkPush)
     participant Daraja as Safaricom Daraja
-    participant DB as Postgres
+    participant HTTP as HTTP Function (mpesaCallback)
+    participant FS as Firestore
 
-    App->>Fn: POST {bookingId, amount, phone} (user JWT)
-    Fn->>DB: insert transactions(status=pending) [service role]
+    App->>Fn: mpesaStkPush({bookingId, amount, phone}) [ID token]
+    Fn->>FS: create transactions/{id} (status=pending) [Admin SDK]
     Fn->>Daraja: STK Push request
     Daraja-->>Fn: CheckoutRequestID
-    Fn-->>App: 202 {transactionId}
-    Daraja->>Fn: mpesa-callback webhook
-    Fn->>DB: update transactions(status=success|failed), append receipt
-    Note over App,DB: App observes the update via a postgres_changes<br/>subscription on its own transaction row — no separate push needed
-    Note over Fn,Daraja: payment-reconciliation function runs on a<br/>pg_cron schedule, queries Daraja for any 'pending'<br/>transaction older than N minutes
+    Fn-->>App: {transactionId}
+    Daraja->>HTTP: POST callback
+    HTTP->>FS: update transactions/{id} (status=success|failed), append receipt
+    Note over App,FS: App observes the update via a snapshots()<br/>listener on its own transaction document
+    Note over Fn,Daraja: paymentReconciliation runs on a Cloud Scheduler<br/>trigger, queries Daraja for any 'pending'<br/>transaction older than N minutes
 ```
 
-- Both `mpesa-stk-push` and `mpesa-callback` run with the Supabase **service-role key**, since they must write `transactions` rows on behalf of a webhook caller (Daraja) that has no Supabase session — this is exactly the kind of privileged write RLS is designed to keep *out* of client reach, which is why it's an Edge Function and not a direct table insert.
-- All payment mutations are idempotent, keyed by `mpesa_checkout_request_id` (already a unique index in the schema) / our own `transactionId`, so a duplicate callback or retried STK push cannot double-credit a booking.
-- `mpesa-callback`'s request must be validated as genuinely from Safaricom (IP allowlist and/or a shared-secret check in the callback URL) before trusting its payload — public Edge Function endpoints are otherwise unauthenticated by design.
-- Refunds are admin-initiated (`admin-actions` function, `action: 'refund'`) and go through the same `transactions` ledger as a negative entry, never a silent balance edit.
+- Both `mpesaStkPush` and `mpesaCallback` use the **Admin SDK**, since they must write `transactions` documents on behalf of a caller (Daraja, for the callback) that has no Firebase Auth session — the same reasoning that put this behind an Edge Function in the Supabase design.
+- All payment mutations are idempotent, keyed by `mpesaCheckoutRequestId` (a Firestore query filter, backed by a single-field index) / the transaction document ID, so a duplicate callback or retried STK push cannot double-credit a booking.
+- `mpesaCallback`'s request must be validated as genuinely from Safaricom (IP allowlist and/or a shared-secret query param) before trusting its payload — HTTP Cloud Functions are otherwise unauthenticated by design, same caveat as the Supabase Edge Function version.
+- Refunds are admin-initiated (`adminActions`, `action: 'refund'`) and go through the same `transactions` collection as a negative-amount document, never a silent balance edit.
 
-### 3.6 Notification Architecture
+### 3.7 Notification Architecture
 
-- A **Database Webhook** on `INSERT` to `notifications` (and on relevant `bookings`/`transactions`/`reviews` state changes) fires the `booking-notify` Edge Function synchronously.
-- `booking-notify`:
-  1. Reads the target user's registered device tokens (`device_tokens` table).
-  2. Checks per-category `notification_preferences` (transactional booking/payment events are non-optional and bypass this check).
-  3. Sends the push via the FCM HTTP v1 API.
-- Because the trigger is a Database Webhook, any code path that inserts a `notifications` row — an RPC function, another Edge Function, even a manual admin action — gets push delivery for free, without remembering to call a notification service explicitly.
+- An `onNotificationCreate` **Firestore trigger** fires whenever any code path (a Callable Function, another trigger, an admin action) creates a `notifications/{id}` document. It:
+  1. Reads the target user's `deviceTokens` documents.
+  2. Checks per-category `notificationPreferences` (transactional booking/payment events are non-optional and bypass this check).
+  3. Sends the push via the FCM Admin SDK.
+- Because the trigger fires on document creation rather than being called explicitly, any write path that creates a `notifications` document gets push delivery for free — the same "don't have to remember to call a notification service" property the Supabase Database Webhook design had.
 
-### 3.7 Media/Storage Architecture
+### 3.8 Media/Storage Architecture
 
-- Supabase Storage replaces Cloudflare R2. Buckets: `portfolio` (public-read, for worker portfolio images/videos and profile photos), `verification` (private — ID documents, selfies), `certificates` (private), `chat-media` (private, scoped by the same RLS-equivalent storage policies as `chat_messages`).
-- The Android app uploads directly to Storage using `supabase-kt`'s Storage client (short-lived, RLS-governed access — no separate "sign an upload URL" round trip is needed the way it was with R2, since Storage bucket policies apply per-request).
-- Private buckets are read via short-lived signed URLs generated on demand (`createSignedUrl`), never public.
+- **Cloud Storage** (Firebase's storage product) replaces Supabase Storage. Paths: `portfolio/{userId}/...` (public-read, worker portfolio images/videos and profile photos), `verification/{userId}/...` (private — ID documents, selfies), `certificates/{userId}/...` (private), `chatMedia/{conversationId}/...` (private, scoped by the same participant check as `chatConversations`).
+- The Android app uploads directly to Storage using `firebase-storage-ktx`'s `putFile`/`putBytes` (resumable by default) — `storage.rules` governs per-path access the same way `firestore.rules` governs Firestore.
+- Private paths are read via short-lived signed URLs (`getDownloadUrl()` combined with time-limited custom tokens where extra restriction is needed) rather than public access.
 
 ## 4. Security Architecture
 
-- **AuthN**: Supabase Auth (GoTrue) is the system of record for identity — phone OTP (via a configured SMS provider), Google OAuth, and email/password all terminate in Supabase's own `auth.users` table and issue a Supabase JWT. There is no second, Emun-issued token — this removes an entire class of "which token is stale" bugs the original two-hop Firebase→NestJS-JWT design had to manage.
-- **AuthZ**: Row Level Security policies, default-deny, defined per table in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md). Role is resolved by joining `auth.uid()` against the `users.role` column inside each policy (not a custom JWT claim), so changing a user's role takes effect immediately without forcing a re-login.
-- **Transport**: TLS everywhere (Supabase-terminated for the database/API/Storage/Realtime endpoints; enforced at hosting for the admin dashboard).
-- **Secrets**: the Supabase **anon key** is safe to ship in the Android app (it identifies the project, not a privilege — RLS is what actually gates access); the **service-role key** is used only inside Edge Functions (server-side, via `supabase secrets set`) and must never reach the client or the admin dashboard's browser bundle.
-- **Rate limiting**: Supabase Auth has built-in rate limits on OTP/sign-in; custom Edge Functions (`mpesa-stk-push`, `search-workers`) implement a simple Postgres-table token-bucket check rather than standing up Redis solely for this.
-- **Input validation**: every Edge Function validates its payload with `zod` before touching the database; every RPC function validates arguments in `plpgsql` (`CHECK`-style guards) since it's the last line of defense once RLS has let a call through.
-- **File upload safety**: MIME/size validation both client-side (before upload) and via Storage bucket policies (`storage.objects` policies can constrain `mimetype`/`metadata`); a virus-scan hook point is reserved for Phase 2 (e.g., an Edge Function triggered on Storage upload).
-- **Audit logging**: every `admin-actions` invocation writes an `audit_logs` row (actor, action, target entity/id, before/after diff, timestamp, IP) inside the same transaction as the mutation it performs.
-- **Fraud detection (Phase 2+)**: rules-based flags first (rapid repeated bookings, mismatched geolocation vs. claimed address, duplicate device fingerprints) implemented as a scheduled Postgres function, before any ML scoring.
+- **AuthN**: Firebase Auth is the system of record for identity — phone OTP, Google OAuth, and email/password all terminate in Firebase's own user pool and issue a Firebase ID token (JWT). There is no second, Emun-issued token.
+- **AuthZ**: Firestore Security Rules, default-deny, defined per collection in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md). Role is resolved by reading the caller's own `users/{uid}` document inside the rule (`get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role`) rather than a custom claim, so changing a user's role takes effect immediately without forcing a re-login — same trade-off (an extra document read per rule evaluation, in exchange for not having to sync custom claims) the Supabase design made by joining to the `users` table instead of using a JWT claim.
+- **Transport**: TLS everywhere (Firebase-terminated for Firestore/Auth/Storage/Functions endpoints; enforced at hosting for the admin dashboard).
+- **Secrets**: the Firebase Android config (`google-services.json`) is safe to ship in the app — like Supabase's anon key, it identifies the project, not a privilege; Security Rules are what actually gate access. Cloud Function secrets (Daraja credentials, Maps server key) are stored via Cloud Functions' Secret Manager integration, never in client code or committed config.
+- **Rate limiting**: Firebase App Check (attests requests come from the genuine app, not a script) on Callable Functions, plus a Firestore-backed token-bucket check inside `mpesaStkPush`/`searchWorkers` for the same reason the Supabase version avoided standing up Redis solely for this.
+- **Input validation**: every Callable/HTTP function validates its payload with `zod` before touching Firestore.
+- **File upload safety**: MIME/size validation both client-side (before upload) and via `storage.rules` (`request.resource.contentType`/`size` constraints); a virus-scan hook point (a Storage-triggered Cloud Function) is reserved for Phase 2.
+- **Audit logging**: every `adminActions` invocation writes an `auditLogs` document (actor, action, target entity/id, before/after diff, timestamp, IP) inside the same Firestore transaction as the mutation it performs.
+- **Fraud detection (Phase 2+)**: rules-based flags first (rapid repeated bookings, mismatched geolocation vs. claimed address, duplicate device fingerprints) implemented as a scheduled Cloud Function, before any ML scoring.
 
 ## 5. Admin Dashboard (`admin-web/`)
 
-- Next.js (React) SPA/SSR app — unchanged choice from the original plan, since the dashboard framework was never coupled to the mobile stack.
-- Reads go straight through the Supabase client SDK (`@supabase/supabase-js`) using the logged-in admin's own session — RLS policies scoped to `role = 'admin'` govern what's visible, so there's no separate "admin API" for read paths.
-- Privileged writes (suspend a user, approve/reject verification, resolve a dispute/refund, feature a worker) call the `admin-actions` Edge Function rather than writing tables directly from the browser — keeps the service-role key server-side and gives a single audited chokepoint for every privileged mutation, matching §4's audit-logging requirement.
+- Next.js (React) SPA/SSR app — unchanged choice, since the dashboard framework was never coupled to either backend.
+- Reads go straight through the Firebase Web SDK (`firebase/firestore`) using the logged-in admin's own session — Security Rules scoped to `role == 'admin'` govern what's visible, so there's no separate "admin API" for read paths.
+- Privileged writes (suspend a user, approve/reject verification, resolve a dispute/refund, feature a worker) call the `adminActions` Callable Function rather than writing documents directly from the browser — keeps every privileged mutation behind the Admin SDK and gives a single audited chokepoint, matching §4's audit-logging requirement.
 
 ## 6. Deployment & CI/CD (overview — full detail in a future DEPLOYMENT.md)
 
-- **Local dev**: `supabase start` runs the full stack (Postgres, Auth, Storage, Realtime, Studio) in Docker locally via the Supabase CLI — this replaces the old `docker-compose.yml` (Postgres + Redis) for local development; nothing to hand-write.
-- **Database**: `supabase db push` (or `supabase migration up` in CI) applies `supabase/migrations/*.sql` to a target project. No separate ORM migration step.
-- **Edge Functions**: `supabase functions deploy <name>` per function; secrets set once via `supabase secrets set`.
-- **Android**: standard Gradle build; `./gradlew testDebugUnitTest` for unit tests, `./gradlew bundleRelease` to produce a signed AAB for Play Store upload (Fastlane optional, not required for a solo dev at launch).
+- **Local dev**: `firebase emulators:start` runs Firestore, Auth, Storage, and Functions emulators locally — replaces `supabase start` for local development; the Firebase CLI's emulator UI gives the same kind of local inspection Supabase Studio did.
+- **Firestore**: `firebase deploy --only firestore:rules,firestore:indexes` applies `firestore.rules`/`firestore.indexes.json`. There is no schema migration step — Firestore is schemaless, so [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) is a design document the Cloud Functions/Security Rules/mobile DTOs all agree to follow, not something the platform enforces itself the way a Postgres migration did.
+- **Cloud Functions**: `firebase deploy --only functions` (or per-function via `--only functions:functionName`); secrets set via `firebase functions:secrets:set`.
+- **Android**: standard Gradle build; `./gradlew testDebugUnitTest` for unit tests, `./gradlew bundleRelease` to produce a signed AAB for Play Store upload.
 - **GitHub Actions**:
-  - `ci-backend.yml`: lint SQL/Edge Function TypeScript → run `supabase db push` against an ephemeral/branch database (Supabase preview branching, or a throwaway local `supabase start` in CI) → run `deno test` for Edge Functions.
+  - `ci-backend.yml`: lint Cloud Functions TypeScript → run against the Firebase emulator suite (`firebase emulators:exec`) → `firebase deploy --only firestore:rules --project staging --dry-run`-equivalent check.
   - `ci-mobile.yml`: `./gradlew lint` → `./gradlew testDebugUnitTest` → build a debug APK artifact.
-  - `cd-backend.yml`: on tag/main merge, `supabase db push` + `supabase functions deploy` to the target project.
-- **Environments**: `dev` → `staging` → `production` as separate Supabase projects (not just separate schemas), each with its own Daraja credentials (sandbox for dev/staging, production keys gated to `production`) and Storage buckets.
+  - `cd-backend.yml`: on tag/main merge, deploy rules/indexes/functions to the target Firebase project.
+- **Environments**: `dev` → `staging` → `production` as separate Firebase projects (aliased in `.firebaserc`), each with its own Daraja credentials (sandbox for dev/staging, production keys gated to `production`) and Storage buckets.
 
 ## 7. Open Architecture Decisions (to confirm before scaffolding code)
 
-1. SMS provider for Supabase Auth phone OTP — Africa's Talking (best Kenyan-route pricing/reliability) vs. Twilio/Vonage (better Supabase docs/first-party support). Needs a cost and deliverability check before launch.
-2. PostGIS extension for geo-distance queries — required for accurate "nearest" sort and radius search; Supabase enables PostGIS by default on new projects, so this is lower-risk than it was on a self-hosted Postgres host.
-3. Whether `search-workers` (complex geo/filter/sort) is a plain SQL function (`LANGUAGE sql`) or needs `plpgsql` for conditional filter branches — recommend starting SQL-only and only reaching for `plpgsql`/an Edge Function if query complexity demands it.
-4. Supabase hosting choice: Supabase Cloud (managed, fastest to launch, some cost at scale) vs. self-hosted Supabase (full control, real ops burden — works against the solo-dev rationale for choosing Supabase in the first place; not recommended at launch).
-5. Admin dashboard hosting: Vercel (zero-ops, pairs naturally with Next.js) vs. co-locating on infrastructure Emun already operates (there currently is none, since Supabase removed the need for a self-hosted API — Vercel is the default recommendation).
+1. Phone-auth SMS deliverability/cost for Kenyan carriers under Firebase Auth's own phone provider — needs a real-world test before launch; if unreliable, the fallback is a custom SMS provider (Africa's Talking) feeding a custom-token sign-in flow instead of Firebase's native phone auth.
+2. Geohash query precision at Nairobi's worker density — confirm the bounding-box-plus-filter pattern (§3.1) doesn't over-fetch at launch scale before optimizing further (e.g., a dedicated geo-indexing service) — premature to add that complexity before real usage data exists.
+3. Firestore composite index management — every compound `search_workers`-equivalent query needs a matching entry in `firestore.indexes.json`; confirm the CI step that catches a missing-index deploy failure before it reaches production (Firestore fails the *query*, not the deploy, if an index is missing).
+4. Admin dashboard hosting: Firebase Hosting (single-vendor, pairs naturally with the rest of the stack) vs. Vercel (better Next.js-specific DX) — lower-stakes than the backend choice itself, revisit once the dashboard is actually being built.

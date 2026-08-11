@@ -18,10 +18,13 @@ import co.ke.emun.feature.auth.presentation.RoleSelectScreen
 private object AuthDestinations {
     const val ROLE_SELECT = "role_select"
     const val PHONE_ENTRY = "phone_entry/{role}"
-    const val OTP_VERIFY = "otp_verify/{phoneNumber}"
+    const val OTP_VERIFY = "otp_verify/{verificationId}/{phoneNumber}/{role}/{fullName}"
 
     fun phoneEntry(role: String) = "phone_entry/$role"
-    fun otpVerify(phoneNumber: String) = "otp_verify/${android.net.Uri.encode(phoneNumber)}"
+    fun otpVerify(verificationId: String, phoneNumber: String, role: String, fullName: String): String {
+        val enc = android.net.Uri::encode
+        return "otp_verify/${enc(verificationId)}/${enc(phoneNumber)}/${enc(role)}/${enc(fullName)}"
+    }
 }
 
 /**
@@ -58,19 +61,27 @@ private fun AuthNavHost() {
             arguments = listOf(navArgument("role") { type = NavType.StringType }),
         ) {
             PhoneEntryScreen(
-                onOtpRequested = { phoneNumber -> navController.navigate(AuthDestinations.otpVerify(phoneNumber)) },
+                onOtpRequested = { verificationId, phoneNumber, fullName, role ->
+                    navController.navigate(AuthDestinations.otpVerify(verificationId, phoneNumber, role.wireValue, fullName))
+                },
             )
         }
 
         composable(
             route = AuthDestinations.OTP_VERIFY,
-            arguments = listOf(navArgument("phoneNumber") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("verificationId") { type = NavType.StringType },
+                navArgument("phoneNumber") { type = NavType.StringType },
+                navArgument("role") { type = NavType.StringType },
+                navArgument("fullName") { type = NavType.StringType },
+            ),
         ) {
             OtpVerifyScreen(
                 // No explicit navigate-to-main call needed: RootViewModel's
-                // session Flow flips to SignedIn as soon as verifyPhoneOtp
-                // succeeds, and EmunNavHost recomposes to MainScaffold on its
-                // own — this callback is a no-op placeholder for that reason.
+                // session Flow flips to SignedIn as soon as verifyPhoneOtp +
+                // completeSignup succeed, and EmunNavHost recomposes to
+                // MainScaffold on its own — this callback is a no-op
+                // placeholder for that reason.
                 onVerified = {},
             )
         }

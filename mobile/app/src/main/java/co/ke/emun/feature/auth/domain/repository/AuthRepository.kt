@@ -1,5 +1,6 @@
 package co.ke.emun.feature.auth.domain.repository
 
+import android.app.Activity
 import co.ke.emun.feature.auth.domain.model.AuthSession
 import co.ke.emun.feature.auth.domain.model.AuthSessionState
 import co.ke.emun.feature.auth.domain.model.UserRole
@@ -7,15 +8,19 @@ import kotlinx.coroutines.flow.Flow
 
 interface AuthRepository {
 
-    /** Requests an OTP for [phoneNumber] (E.164). [role]/[fullName] ride along as signup
-     * metadata for the auth.users-insert trigger — see docs/API_SPEC.md §1. */
-    suspend fun requestPhoneOtp(phoneNumber: String, role: UserRole, fullName: String): Result<Unit>
+    /** Firebase phone auth needs an Activity for the reCAPTCHA/SafetyNet
+     * fallback flow — a real difference from Supabase's plain REST call, not
+     * a leftover. Returns a verificationId to pass into [verifyPhoneOtp]. */
+    suspend fun requestPhoneOtp(activity: Activity, phoneNumber: String): Result<String>
 
-    suspend fun verifyPhoneOtp(phoneNumber: String, code: String): Result<AuthSession>
+    suspend fun verifyPhoneOtp(verificationId: String, code: String): Result<AuthSession>
+
+    /** Firebase phone auth has no signup-metadata field, so role/fullName
+     * are written to `users/{uid}` in a separate call right after
+     * [verifyPhoneOtp] succeeds, not carried along with the OTP request. */
+    suspend fun completeSignup(role: UserRole, fullName: String): Result<Unit>
 
     suspend fun signOut(): Result<Unit>
 
-    /** Emits on every session change (restore, sign-in, refresh, sign-out) — see AuthSessionState
-     * for why this isn't just a nullable AuthSession. */
     fun observeSessionState(): Flow<AuthSessionState>
 }

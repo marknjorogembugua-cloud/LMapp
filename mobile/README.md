@@ -1,39 +1,37 @@
 # Emun — Android app
 
-Native Android (Kotlin, Jetpack Compose, Material 3) client — see [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) §2 for the full architecture rationale.
+Native Android (Kotlin, Jetpack Compose, Material 3) client — see [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) §2 for the full architecture rationale. Backend is **Firebase** (Firestore/Cloud Functions/Auth/Storage) — see `../backend/firebase/README.md`; the project briefly used Supabase before this, see `../backend/supabase/README.md` if you're wondering about the leftover folder.
 
 ## Status
 
-All 15 modules from `../docs/ARCHITECTURE.md` §2.2's folder list are built, each with the full `domain` → `data` → `presentation` layering: `auth`, `onboardingworker`, `profileworker`, `profilecustomer`, `home`, `search`, `map`, `booking`, `chat`, `calling`, `payments`, `reviews`, `trustbadges`, `notifications`, `favorites`. The bottom-nav shell (`app/navigation/MainScaffold.kt`) wires all of them together into one navigation graph behind the auth flow.
+All 15 modules from `../docs/ARCHITECTURE.md` §2.2's folder list are built end to end (`domain` → `data` → `presentation`) against Firebase. The bottom-nav shell (`app/navigation/MainScaffold.kt`) wires all of them together behind the auth flow.
 
-This is a complete first pass, not a polished/tested build — see the caveats below before treating any of it as verified.
+This is a complete first pass, not a polished/tested build — see the caveats below before treating any of it as verified. **The backend TypeScript (`backend/firebase/functions`) has been type-checked and compiles clean** — that's a real, confirmed result, not a guess. The Kotlin/Android side has not been compiled anywhere in this process (no Android SDK/Gradle available) — treat it accordingly.
 
 ## Before you open this in Android Studio
 
-This was written without an Android SDK, Gradle, or a real Supabase/Firebase/Maps project available to verify against — treat it as a strong first draft, not a build that's been confirmed green.
-
-1. **Gradle wrapper jar is missing.** `gradle/wrapper/gradle-wrapper.properties` and the `gradlew`/`gradlew.bat` scripts weren't generated (needs network access this environment didn't have). Run `gradle wrapper --gradle-version 8.9` once you have Gradle installed locally, or just open the project in Android Studio and let it regenerate the wrapper.
-2. **Dependency versions in `gradle/libs.versions.toml` are reasonable starting points, not verified-current.** Bump them to actual latest-stable on first sync — especially `supabase` (`io.github.jan-tennert.supabase`), whose Kotlin API surface (Postgrest query builder, Realtime channel/`postgresChangeFlow`, Functions `.invoke()`) has shifted across major versions before. Every repository impl that touches it has a comment flagging this explicitly — grep for "standing caveat" to find them all.
-3. **No real Supabase project wired up.** Point `EMUN_DEV_SUPABASE_URL` / `EMUN_DEV_SUPABASE_ANON_KEY` at your local `supabase start` stack (see `../backend/README.md`) via `~/.gradle/gradle.properties` — see `gradle.properties.local.example`.
-4. **No Google Maps API key.** `feature/map` needs `MAPS_API_KEY` set the same way (Android-restricted key, not a raw server key — see the comment in `app/build.gradle.kts`).
-5. **No Firebase project.** `feature/notifications`'s push path (`core/notifications/EmunMessagingService.kt`) needs `google-services.json` dropped into `app/` plus the `com.google.gms.google-services` Gradle plugin applied — neither is done here, since that file can only come from a real Firebase Console project. The code compiles without it; FCM registration/receipt just silently no-ops until it's added (see the comment in `app/navigation/RootViewModel.kt`).
-6. **No Daraja (M-Pesa) sandbox credentials** — that's a backend-side gap, see `../backend/README.md`, not a mobile one; `feature/payments` will work end-to-end once the Edge Functions have real credentials.
-7. **Launcher icon assets are real, rasterized PNGs** (`res/mipmap-*`), generated from `../design/icon-mark.svg` and `../design/icon-background.svg` — these should render correctly as-is, unlike everything above which needs a real build/project to confirm.
+1. **Gradle wrapper jar is missing.** `gradlew`/`gradlew.bat` exist but `gradle/wrapper/gradle-wrapper.jar` doesn't (binary, needs network to fetch). Run `gradle wrapper --gradle-version 8.9` once, or just open in Android Studio and let it regenerate.
+2. **Dependency versions in `gradle/libs.versions.toml` are reasonable starting points, not verified-current.** Bump to latest-stable on first sync.
+3. **Firebase Android SDK API surface is unverified** — written without the BoM resolved. `core/network/FirebaseModule.kt` has the consolidated caveat comment (grep "standing caveat"); the two specific things to double-check first are `FirebaseFunctions.getHttpsCallable(...).call(...)`'s result typing and `Filter.or(...)` on Firestore queries.
+4. **No `google-services.json`.** Every Firebase-backed feature (all of them) needs this at `app/google-services.json` — see `../backend/firebase/README.md`. The `google-services` Gradle plugin now **fails the build** without it (unlike the earlier Supabase-era setup, where Firebase was push-only and optional).
+5. **No Google Maps API key.** `feature/map` needs `MAPS_API_KEY` in `~/.gradle/gradle.properties` (see `gradle.properties.local.example`).
+6. **No Daraja (M-Pesa) sandbox credentials** — backend-side, see `../backend/firebase/README.md`.
+7. **Launcher icon assets are real, rasterized PNGs**, generated from `../design/*.svg` — these should render correctly as-is.
 
 ## What's deliberately simplified
 
-A few modules made an explicit scope trade-off rather than silently doing less than the docs describe — each is called out in a comment at the decision point:
-
-- **Offline writes**: booking creation and chat messages queue through `core/storage/sync/` (Room + WorkManager) when offline; most reads are cache-then-network. Notifications are network-only (read-mostly, low offline value).
-- **Category picker**: `feature/profileworker`'s edit screen doesn't yet expose a category *picker* UI — it preserves whatever category is already set rather than letting a worker change it, to avoid shipping a half-built dropdown.
-- **Portfolio/certificate management UI**: the data model and Storage RLS policies exist (`backend/supabase/migrations/0009_storage.sql`), but there's no upload UI for them yet beyond the ID/selfie verification flow in `feature/onboardingworker`.
+- **Search pagination**: `searchWorkers` doesn't support a real offset/cursor yet — `feature/search`'s "load more" re-requests the same first page. Flagged inline in `SearchRepositoryImpl`.
+- **Review author name/avatar**: not denormalized onto `reviews` documents yet, so `feature/reviews` shows a generic "Customer" label instead of the real reviewer's name.
+- **Offline writes**: booking creation and chat messages queue through `core/storage/sync/` (Room + WorkManager); most other reads lean on Firestore's own offline cache instead of a hand-rolled one — see `../docs/ARCHITECTURE.md` §2.5.
+- **Category picker**: `feature/profileworker`'s edit screen preserves whatever category is already set rather than exposing a picker UI.
+- **Portfolio/certificate upload UI**: data model + Storage rules exist, no upload screen yet beyond ID/selfie verification.
 
 ## Running
 
 ```bash
-cd backend && supabase start   # local Supabase stack must be up first
-cd ../mobile
-./gradlew assembleDebug         # after the Gradle wrapper exists (see above)
+cd backend/firebase && firebase emulators:start   # local Firebase stack must be up first
+cd ../../mobile
+./gradlew assembleDebug                            # after the Gradle wrapper exists (see above)
 ```
 
 ## Design assets
